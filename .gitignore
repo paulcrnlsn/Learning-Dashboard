@@ -1,0 +1,9 @@
+# Persönliche Daten – bleiben lokal
+/Module/
+/einstellungen.json
+
+# System und Werkzeuge
+.DS_Store
+node_modules/
+*.log
+.tmp/

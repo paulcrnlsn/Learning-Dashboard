@@ -1,0 +1,1681 @@
+// Lerndashboard-Server – gebündelt, keine Abhängigkeiten. Quelle: App/server/
+
+// server/main.ts
+import fs4 from "node:fs";
+import fsp4 from "node:fs/promises";
+import http from "node:http";
+import path4 from "node:path";
+import { execFile as execFile2 } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// shared/logik.ts
+var einheitKey = (planId, einheitId) => `${planId}/${einheitId}`;
+var aufgabeKey = (planId, einheitId, aufgabeId) => `${planId}/${einheitId}/${aufgabeId}`;
+function wirksamesDatum(plan, e, f) {
+  const v = f.verschiebungen[einheitKey(plan.id, e.id)];
+  if (v && v.von === e.datum && v.nach !== e.datum) return { datum: v.nach, verschoben: true };
+  return { datum: e.datum, verschoben: false };
+}
+var FARBEN = ["#2846B8", "#0F7B6C", "#B8562A", "#7A3FB0", "#1F7A3A", "#B03A62", "#5B6B1F", "#2F6F9F"];
+function modulFarbe(m, index) {
+  return m.modul?.farbe ?? FARBEN[index % FARBEN.length];
+}
+function istAbgeschlossen(fp) {
+  return !!fp;
+}
+function alleEinheiten(module, opts = {}) {
+  const out = [];
+  module.forEach((m, mi) => {
+    const farbe = modulFarbe(m, mi);
+    for (const plan of m.plaene) {
+      if (plan.archiviert && !opts.archivierteZeigen) continue;
+      for (const e of plan.einheiten) {
+        const { datum, verschoben } = wirksamesDatum(plan, e, m.fortschritt);
+        const aufg = e.aufgaben ?? [];
+        const keys = aufg.length ? aufg.map((a) => aufgabeKey(plan.id, e.id, a.id)) : [einheitKey(plan.id, e.id)];
+        let erledigt = 0;
+        let minutenIst = 0;
+        for (const k of keys) {
+          const fp = m.fortschritt.aufgaben[k];
+          if (istAbgeschlossen(fp)) erledigt++;
+          if (fp?.minuten) minutenIst += fp.minuten;
+        }
+        const minutenGeplant = e.dauer_min ?? aufg.reduce((s, a) => s + (a.dauer_min ?? 0), 0);
+        out.push({
+          modulId: m.id,
+          modulTitel: m.modul?.titel ?? m.id,
+          farbe,
+          plan,
+          einheit: e,
+          datum,
+          verschoben,
+          keys,
+          erledigt,
+          gesamt: keys.length,
+          minutenGeplant,
+          minutenIst
+        });
+      }
+    }
+  });
+  out.sort((a, b) => (a.datum + (a.einheit.uhrzeit ?? "99")).localeCompare(b.datum + (b.einheit.uhrzeit ?? "99")));
+  return out;
+}
+function aufgabeMitKey(info2) {
+  const aufg = info2.einheit.aufgaben ?? [];
+  if (!aufg.length) return [{ aufgabe: null, key: info2.keys[0] }];
+  return aufg.map((a, i) => ({ aufgabe: a, key: info2.keys[i] }));
+}
+
+// server/scan.ts
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+
+// shared/types.ts
+var STANDARD_PLANUNG = (heute2) => ({
+  schema: "lerndashboard/planung@1",
+  lernstart: heute2,
+  termine: [],
+  pensum: { max_termine_pro_woche: 2, min_dauer_min: 120, max_dauer_min: 180, lerntage: ["di", "sa"], tageszeit: "egal" },
+  sperrzeiten: [],
+  intensivphasen: [],
+  vorlesung: "ignorieren",
+  aufgabenstil: "ausgewogen",
+  probeklausur: "spaet"
+});
+var STANDARD_EINSTELLUNGEN = () => ({
+  schema: "lerndashboard/einstellungen@1",
+  claude: { modell: "", projekt_url: "" }
+});
+
+// shared/validate.ts
+var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+var WOCHENTAGE = ["mo", "di", "mi", "do", "fr", "sa", "so"];
+var TERMIN_TYPEN = ["klausur", "bonustest", "testat", "abgabe", "muendlich", "sonstiges"];
+var PLAN_ARTEN = ["schnellplan", "klausur", "langzeit"];
+var AUFGABEN_ARTEN = [
+  "theorie",
+  "einstieg",
+  "uebung",
+  "klausuraufgabe",
+  "probeklausur",
+  "wiederholung",
+  "anki",
+  "video",
+  "lesen",
+  "sonstiges"
+];
+var HILFSMITTEL = ["closed_book", "gestellte_fs", "eigene_fs", "open_book", "muendlich"];
+var DOK_TYPEN = [
+  "zusammenfassung",
+  "lernplan",
+  "formelsammlung",
+  "rezepte",
+  "anki",
+  "analyse",
+  "probeklausur",
+  "status",
+  "sonstiges"
+];
+function isValidDate(s) {
+  if (typeof s !== "string" || !DATE_RE.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+var Sammler = class {
+  constructor(datei) {
+    this.datei = datei;
+  }
+  datei;
+  probleme = [];
+  fehler(pfad, meldung) {
+    this.probleme.push({ datei: this.datei, pfad, meldung, schwere: "fehler" });
+  }
+  warnung(pfad, meldung) {
+    this.probleme.push({ datei: this.datei, pfad, meldung, schwere: "warnung" });
+  }
+  str(obj, key, pfad, pflicht = true) {
+    const v = obj?.[key];
+    if (v === void 0 || v === null) {
+      if (pflicht) this.fehler(`${pfad}.${key}`, "Pflichtfeld fehlt");
+      return;
+    }
+    if (typeof v !== "string" || pflicht && v.trim() === "") this.fehler(`${pfad}.${key}`, "muss ein nicht-leerer String sein");
+  }
+  datum(obj, key, pfad, pflicht = true) {
+    const v = obj?.[key];
+    if (v === void 0) {
+      if (pflicht) this.fehler(`${pfad}.${key}`, "Pflichtfeld fehlt");
+      return;
+    }
+    if (!isValidDate(v)) this.fehler(`${pfad}.${key}`, `ung\xFCltiges Datum "${v}" (erwartet JJJJ-MM-TT)`);
+  }
+  zeit(obj, key, pfad) {
+    const v = obj?.[key];
+    if (v !== void 0 && (typeof v !== "string" || !TIME_RE.test(v))) this.fehler(`${pfad}.${key}`, `ung\xFCltige Uhrzeit "${v}" (erwartet HH:MM)`);
+  }
+  zahl(obj, key, pfad) {
+    const v = obj?.[key];
+    if (v !== void 0 && (typeof v !== "number" || !Number.isFinite(v) || v < 0)) this.fehler(`${pfad}.${key}`, "muss eine Zahl \u2265 0 sein");
+  }
+  enumf(obj, key, pfad, werte, pflicht = false) {
+    const v = obj?.[key];
+    if (v === void 0) {
+      if (pflicht) this.fehler(`${pfad}.${key}`, "Pflichtfeld fehlt");
+      return;
+    }
+    if (!werte.includes(v)) this.fehler(`${pfad}.${key}`, `"${v}" ist nicht erlaubt (${werte.join(", ")})`);
+  }
+  arr(obj, key, pfad, pflicht = false) {
+    const v = obj?.[key];
+    if (v === void 0) {
+      if (pflicht) this.fehler(`${pfad}.${key}`, "Pflichtfeld fehlt");
+      return [];
+    }
+    if (!Array.isArray(v)) {
+      this.fehler(`${pfad}.${key}`, "muss ein Array sein");
+      return [];
+    }
+    return v;
+  }
+  dateiRef(ref, pfad, dateiExistiert) {
+    if (ref === void 0) return;
+    if (typeof ref !== "object" || ref === null) return this.fehler(pfad, "muss ein Objekt {pfad, seite?} sein");
+    this.str(ref, "pfad", pfad);
+    if (typeof ref.pfad === "string") {
+      if (ref.pfad.startsWith("/") || ref.pfad.includes("..")) this.fehler(`${pfad}.pfad`, "Pfad muss relativ zum Modulordner sein (ohne / am Anfang und ohne ..)");
+      else if (dateiExistiert && !dateiExistiert(ref.pfad)) this.warnung(`${pfad}.pfad`, `Datei nicht gefunden: ${ref.pfad}`);
+    }
+    if (ref.seite !== void 0 && (!Number.isInteger(ref.seite) || ref.seite < 1)) this.fehler(`${pfad}.seite`, "muss eine ganze Zahl \u2265 1 sein");
+  }
+  eindeutig(ids, pfad, was) {
+    const gesehen = /* @__PURE__ */ new Set();
+    for (const id of ids) {
+      if (gesehen.has(id)) this.fehler(pfad, `${was}-ID "${String(id)}" ist doppelt`);
+      gesehen.add(id);
+    }
+  }
+};
+function validateModul(m, datei, dateiExistiert) {
+  const s = new Sammler(datei);
+  if (typeof m !== "object" || m === null || Array.isArray(m)) {
+    s.fehler("$", "Wurzel muss ein JSON-Objekt sein");
+    return s.probleme;
+  }
+  if (m.schema !== "lerndashboard/modul@1") s.fehler("$.schema", 'muss "lerndashboard/modul@1" sein');
+  s.str(m, "titel", "$");
+  if (m.farbe !== void 0 && !/^#[0-9a-fA-F]{6}$/.test(m.farbe)) s.fehler("$.farbe", "muss Hex-Farbe #RRGGBB sein");
+  const termine2 = s.arr(m, "termine", "$");
+  termine2.forEach((t, i) => {
+    const p = `$.termine[${i}]`;
+    s.str(t, "id", p);
+    s.enumf(t, "typ", p, TERMIN_TYPEN, true);
+    s.str(t, "titel", p);
+    s.datum(t, "datum", p);
+    s.zeit(t, "uhrzeit", p);
+    s.zahl(t, "dauer_min", p);
+  });
+  s.eindeutig(termine2.map((t) => t?.id), "$.termine", "Termin");
+  const themen = s.arr(m, "themen", "$");
+  const themenIds = new Set(themen.map((t) => t?.id));
+  themen.forEach((t, i) => {
+    const p = `$.themen[${i}]`;
+    s.str(t, "id", p);
+    s.str(t, "titel", p);
+    s.enumf(t, "relevanz", p, ["hoch", "mittel", "niedrig"]);
+    for (const v of s.arr(t, "voraussetzungen", p)) {
+      if (!themenIds.has(v)) s.fehler(`${p}.voraussetzungen`, `unbekannte Themen-ID "${v}"`);
+      if (v === t?.id) s.fehler(`${p}.voraussetzungen`, "Thema kann nicht Voraussetzung von sich selbst sein");
+    }
+    s.arr(t, "dokumente", p).forEach((d, j) => s.dateiRef(d, `${p}.dokumente[${j}]`, dateiExistiert));
+    s.zahl(t, "aufwand_stunden", p);
+    s.arr(t, "kernkompetenzen", p);
+  });
+  s.eindeutig(themen.map((t) => t?.id), "$.themen", "Themen");
+  const graph = new Map(themen.map((t) => [t?.id, Array.isArray(t?.voraussetzungen) ? t.voraussetzungen : []]));
+  const farbe = /* @__PURE__ */ new Map();
+  const besuch = (id) => {
+    farbe.set(id, 1);
+    for (const n of graph.get(id) ?? []) {
+      const f = farbe.get(n) ?? 0;
+      if (f === 1) return true;
+      if (f === 0 && graph.has(n) && besuch(n)) return true;
+    }
+    farbe.set(id, 2);
+    return false;
+  };
+  for (const id of graph.keys()) if ((farbe.get(id) ?? 0) === 0 && besuch(id)) {
+    s.fehler("$.themen", `Zyklus in den Voraussetzungen (beteiligt: ${id})`);
+    break;
+  }
+  const doks = s.arr(m, "dokumente", "$");
+  doks.forEach((d, i) => {
+    const p = `$.dokumente[${i}]`;
+    s.str(d, "id", p);
+    s.str(d, "titel", p);
+    s.enumf(d, "typ", p, DOK_TYPEN, true);
+    s.dateiRef(d, p, dateiExistiert);
+    for (const t of s.arr(d, "themen", p)) if (!themenIds.has(t)) s.warnung(`${p}.themen`, `unbekannte Themen-ID "${t}"`);
+  });
+  s.eindeutig(doks.map((d) => d?.id), "$.dokumente", "Dokument");
+  if (m.analyse !== void 0) {
+    const a = m.analyse;
+    if (typeof a !== "object" || a === null) s.fehler("$.analyse", "muss ein Objekt sein");
+    else {
+      s.datum(a, "stand", "$.analyse");
+      s.zahl(a, "aufwand_stunden", "$.analyse");
+      s.arr(a, "hinweise", "$.analyse");
+      if (a.vorschlaege) {
+        s.enumf(a.vorschlaege, "hilfsmittel", "$.analyse.vorschlaege", HILFSMITTEL);
+        s.arr(a.vorschlaege, "termine", "$.analyse.vorschlaege").forEach((t, i) => {
+          const p = `$.analyse.vorschlaege.termine[${i}]`;
+          s.str(t, "id", p);
+          s.enumf(t, "typ", p, TERMIN_TYPEN, true);
+          s.str(t, "titel", p);
+          s.datum(t, "datum", p);
+        });
+      }
+    }
+  }
+  return s.probleme;
+}
+function validatePlan(pl, datei, ctx = {}) {
+  const s = new Sammler(datei);
+  if (typeof pl !== "object" || pl === null || Array.isArray(pl)) {
+    s.fehler("$", "Wurzel muss ein JSON-Objekt sein");
+    return s.probleme;
+  }
+  if (pl.schema !== "lerndashboard/plan@1") s.fehler("$.schema", 'muss "lerndashboard/plan@1" sein');
+  s.str(pl, "id", "$");
+  if (ctx.erwarteteId && pl.id !== ctx.erwarteteId) s.fehler("$.id", `muss dem Dateinamen entsprechen ("${ctx.erwarteteId}")`);
+  if (typeof pl.id === "string" && !/^[a-z0-9][a-z0-9-]*$/.test(pl.id)) s.fehler("$.id", "nur Kleinbuchstaben, Ziffern und Bindestriche");
+  s.str(pl, "titel", "$");
+  s.enumf(pl, "art", "$", PLAN_ARTEN, true);
+  s.enumf(pl, "modus", "$", ["sprint", "kurzzeit", "langzeit"]);
+  if (!pl.zeitraum || typeof pl.zeitraum !== "object") s.fehler("$.zeitraum", "Pflichtfeld fehlt ({start, ende})");
+  else {
+    s.datum(pl.zeitraum, "start", "$.zeitraum");
+    s.datum(pl.zeitraum, "ende", "$.zeitraum");
+    if (isValidDate(pl.zeitraum.start) && isValidDate(pl.zeitraum.ende) && pl.zeitraum.start > pl.zeitraum.ende)
+      s.fehler("$.zeitraum", "start liegt nach ende");
+  }
+  s.datum(pl, "geplant_bis", "$", false);
+  const themenIds = new Set((ctx.modul?.themen ?? []).map((t) => t.id));
+  const pruefeThemen = (arr, p) => {
+    if (!ctx.modul) return;
+    for (const t of arr) if (!themenIds.has(t)) s.warnung(p, `Themen-ID "${t}" fehlt in modul.json`);
+  };
+  if (pl.termin !== void 0 && ctx.modul) {
+    if (!(ctx.modul.termine ?? []).some((t) => t.id === pl.termin)) s.fehler("$.termin", `Termin-ID "${pl.termin}" fehlt in modul.json`);
+  }
+  if (pl.budget !== void 0) {
+    s.zahl(pl.budget, "stunden_pro_woche", "$.budget");
+    s.arr(pl.budget, "slots", "$.budget").forEach((sl, i) => {
+      const p = `$.budget.slots[${i}]`;
+      s.enumf(sl, "wochentag", p, WOCHENTAGE, true);
+      s.zeit(sl, "start", p);
+      s.zahl(sl, "dauer_min", p);
+    });
+  }
+  s.arr(pl, "phasen", "$").forEach((ph, i) => {
+    const p = `$.phasen[${i}]`;
+    s.str(ph, "id", p);
+    s.str(ph, "titel", p);
+    s.datum(ph, "von", p);
+    s.datum(ph, "bis", p);
+    s.enumf(ph, "art", p, ["regulaer", "intensiv", "sperre", "pruefung"], true);
+    if (isValidDate(ph?.von) && isValidDate(ph?.bis) && ph.von > ph.bis) s.fehler(p, "von liegt nach bis");
+  });
+  s.arr(pl, "dokumente", "$").forEach((d, i) => s.dateiRef(d, `$.dokumente[${i}]`, ctx.dateiExistiert));
+  if (pl.strategie !== void 0 && typeof pl.strategie !== "string") s.fehler("$.strategie", "muss ein Markdown-String sein");
+  if (pl.anhang !== void 0 && typeof pl.anhang !== "string") s.fehler("$.anhang", "muss ein Markdown-String sein");
+  const ms = s.arr(pl, "meilensteine", "$");
+  ms.forEach((m, i) => {
+    const p = `$.meilensteine[${i}]`;
+    s.str(m, "id", p);
+    s.str(m, "titel", p);
+    s.datum(m, "datum", p);
+    pruefeThemen(s.arr(m, "themen", p), `${p}.themen`);
+  });
+  s.eindeutig(ms.map((m) => m?.id), "$.meilensteine", "Meilenstein");
+  const einheiten = s.arr(pl, "einheiten", "$", true);
+  einheiten.forEach((e, i) => {
+    const p = `$.einheiten[${i}]`;
+    s.str(e, "id", p);
+    if (typeof e?.id === "string" && e.id.includes("/")) s.fehler(`${p}.id`, 'darf kein "/" enthalten');
+    s.datum(e, "datum", p);
+    s.str(e, "titel", p);
+    s.zeit(e, "uhrzeit", p);
+    s.zahl(e, "dauer_min", p);
+    if (e?.ablauf !== void 0 && typeof e.ablauf !== "string") s.fehler(`${p}.ablauf`, "muss ein Markdown-String sein");
+    pruefeThemen(s.arr(e, "themen", p), `${p}.themen`);
+    if (pl.zeitraum && isValidDate(e?.datum) && isValidDate(pl.zeitraum.start) && isValidDate(pl.zeitraum.ende)) {
+      if (e.datum < pl.zeitraum.start || e.datum > pl.zeitraum.ende) s.warnung(`${p}.datum`, `${e.datum} liegt au\xDFerhalb des Planzeitraums`);
+    }
+    const aufg = s.arr(e, "aufgaben", p);
+    let summe = 0;
+    aufg.forEach((a, j) => {
+      const q = `${p}.aufgaben[${j}]`;
+      s.str(a, "id", q);
+      if (typeof a?.id === "string" && a.id.includes("/")) s.fehler(`${q}.id`, 'darf kein "/" enthalten');
+      s.str(a, "titel", q);
+      s.enumf(a, "art", q, AUFGABEN_ARTEN);
+      s.enumf(a, "prio", q, ["P1", "P2", "P3"]);
+      s.zahl(a, "dauer_min", q);
+      if (typeof a?.dauer_min === "number") summe += a.dauer_min;
+      pruefeThemen(s.arr(a, "themen", q), `${q}.themen`);
+      s.dateiRef(a?.quelle, `${q}.quelle`, ctx.dateiExistiert);
+      s.dateiRef(a?.loesung, `${q}.loesung`, ctx.dateiExistiert);
+    });
+    s.eindeutig(aufg.map((a) => a?.id), `${p}.aufgaben`, "Aufgaben");
+    if (typeof e?.dauer_min === "number" && summe > e.dauer_min * 1.25 && summe - e.dauer_min > 15)
+      s.warnung(`${p}.dauer_min`, `Aufgaben summieren sich auf ${summe} min, Einheit hat ${e.dauer_min} min`);
+  });
+  s.eindeutig(einheiten.map((e) => e?.id), "$.einheiten", "Einheiten");
+  return s.probleme;
+}
+function normalizeFortschritt(f) {
+  const out = { schema: "lerndashboard/fortschritt@1", aufgaben: {}, verschiebungen: {}, themen: {} };
+  if (!f || typeof f !== "object") return out;
+  if (f.aufgaben && typeof f.aufgaben === "object") {
+    for (const [k, v] of Object.entries(f.aufgaben)) {
+      if (!v || typeof v !== "object") continue;
+      const status = v.status === "mit_hilfe" || v.status === "nicht_geschafft" ? "schwer" : v.status;
+      if (["erledigt", "schwer", "uebersprungen"].includes(status)) out.aufgaben[k] = { ...v, status };
+    }
+  }
+  if (f.verschiebungen && typeof f.verschiebungen === "object") out.verschiebungen = f.verschiebungen;
+  if (f.themen && typeof f.themen === "object") out.themen = f.themen;
+  if (typeof f.aktualisiert === "string") out.aktualisiert = f.aktualisiert;
+  if (isValidDate(f.abgeschlossen)) out.abgeschlossen = f.abgeschlossen;
+  return out;
+}
+function validatePlanIdsAcross(plaene, datei) {
+  const s = new Sammler(datei);
+  s.eindeutig(plaene.map((p) => p.id), "$", "Plan");
+  return s.probleme;
+}
+var str = (v, max = 500) => typeof v === "string" ? v.slice(0, max) : void 0;
+var zahl = (v, min, max, fallback) => typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+function zeitraeume(v) {
+  if (!Array.isArray(v)) return [];
+  return v.filter((z) => z && isValidDate(z.von) && isValidDate(z.bis) && z.von <= z.bis).map((z, i) => ({ id: str(z.id, 40) || `z${i + 1}`, von: z.von, bis: z.bis, ...str(z.grund, 120) ? { grund: str(z.grund, 120) } : {} }));
+}
+function termine(v) {
+  if (!Array.isArray(v)) return [];
+  return v.filter((t) => t && isValidDate(t.datum) && TERMIN_TYPEN.includes(t.typ)).map((t, i) => ({
+    id: (str(t.id, 40) || `termin-${i + 1}`).replace(/[^a-z0-9-]/gi, "-").toLowerCase(),
+    typ: t.typ,
+    titel: str(t.titel, 120) || "Termin",
+    datum: t.datum,
+    ...typeof t.uhrzeit === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t.uhrzeit) ? { uhrzeit: t.uhrzeit } : {},
+    ...typeof t.dauer_min === "number" && t.dauer_min > 0 ? { dauer_min: Math.round(t.dauer_min) } : {},
+    ...str(t.ort, 120) ? { ort: str(t.ort, 120) } : {},
+    ...str(t.hinweis, 300) ? { hinweis: str(t.hinweis, 300) } : {}
+  }));
+}
+function normalizePlanung(v, heute2) {
+  const d = STANDARD_PLANUNG(heute2);
+  if (!v || typeof v !== "object") return d;
+  const p = v.pensum ?? {};
+  const minD = zahl(p.min_dauer_min, 15, 600, d.pensum.min_dauer_min);
+  const tageRoh = Array.isArray(p.lerntage) ? p.lerntage : Array.isArray(p.bevorzugte_tage) ? p.bevorzugte_tage : void 0;
+  const tage = tageRoh ? WOCHENTAGE.filter((t) => tageRoh.includes(t)) : void 0;
+  return {
+    schema: "lerndashboard/planung@1",
+    ...typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {},
+    lernstart: isValidDate(v.lernstart) ? v.lernstart : d.lernstart,
+    ...isValidDate(v.lernende) ? { lernende: v.lernende } : {},
+    termine: termine(v.termine),
+    pensum: {
+      max_termine_pro_woche: Math.round(zahl(p.max_termine_pro_woche, 1, 14, d.pensum.max_termine_pro_woche)),
+      min_dauer_min: minD,
+      max_dauer_min: Math.max(minD, zahl(p.max_dauer_min, 15, 720, d.pensum.max_dauer_min)),
+      ...tage?.length ? { lerntage: tage } : {},
+      tageszeit: ["morgens", "mittags", "nachmittags", "abends", "egal"].includes(p.tageszeit) ? p.tageszeit : "egal"
+    },
+    sperrzeiten: zeitraeume(v.sperrzeiten),
+    intensivphasen: zeitraeume(v.intensivphasen).map((z, i) => {
+      const o = v.intensivphasen.find((x) => x?.id === z.id) ?? v.intensivphasen[i] ?? {};
+      return {
+        ...z,
+        ...typeof o.stunden_pro_tag === "number" ? { stunden_pro_tag: zahl(o.stunden_pro_tag, 0.5, 12, 4) } : {},
+        ...typeof o.tage_pro_woche === "number" ? { tage_pro_woche: Math.round(zahl(o.tage_pro_woche, 1, 7, 5)) } : {}
+      };
+    }),
+    ...HILFSMITTEL.includes(v.hilfsmittel) ? { hilfsmittel: v.hilfsmittel } : {},
+    ...str(v.hilfsmittel_detail, 300) ? { hilfsmittel_detail: str(v.hilfsmittel_detail, 300) } : {},
+    vorlesung: ["ignorieren", "vorarbeiten", "nachziehen"].includes(v.vorlesung) ? v.vorlesung : d.vorlesung,
+    aufgabenstil: ["viele_leichte", "ausgewogen", "wenige_schwere"].includes(v.aufgabenstil) ? v.aufgabenstil : d.aufgabenstil,
+    probeklausur: ["frueh", "spaet"].includes(v.probeklausur) ? v.probeklausur : d.probeklausur,
+    ...str(v.hinweise, 4e3) ? { hinweise: str(v.hinweise, 4e3) } : {}
+  };
+}
+function normalizeEinstellungen(v) {
+  const d = STANDARD_EINSTELLUNGEN();
+  if (!v || typeof v !== "object") return d;
+  return {
+    schema: "lerndashboard/einstellungen@1",
+    claude: {
+      modell: typeof v.claude?.modell === "string" && /^[\w.-]{0,60}$/.test(v.claude.modell) ? v.claude.modell : "",
+      projekt_url: typeof v.claude?.projekt_url === "string" && /^https:\/\/claude\.ai\//.test(v.claude.projekt_url) ? v.claude.projekt_url.slice(0, 300) : ""
+    },
+    ...typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}
+  };
+}
+var EXTRAKTION = ["text", "ocr", "visuell", "teilweise", "nicht_lesbar", "ignoriert"];
+function validateInventar(v, datei, dateiExistiert) {
+  const s = new Sammler(datei);
+  if (typeof v !== "object" || v === null || Array.isArray(v)) {
+    s.fehler("$", "Wurzel muss ein JSON-Objekt sein");
+    return s.probleme;
+  }
+  if (v.schema !== "lerndashboard/inventar@1") s.fehler("$.schema", 'muss "lerndashboard/inventar@1" sein');
+  s.datum(v, "stand", "$");
+  const d = s.arr(v, "dateien", "$", true);
+  d.forEach((e, i) => {
+    const p = `$.dateien[${i}]`;
+    s.str(e, "pfad", p);
+    if (typeof e?.pfad === "string" && dateiExistiert && !dateiExistiert(e.pfad)) s.warnung(`${p}.pfad`, `Datei existiert nicht mehr: ${e.pfad}`);
+    s.enumf(e, "extraktion", p, EXTRAKTION, true);
+    s.enumf(e, "verlaesslichkeit", p, ["hoch", "mittel", "niedrig"]);
+    s.zahl(e, "seiten", p);
+    s.zahl(e, "aufgaben", p);
+  });
+  s.eindeutig(d.map((e) => e?.pfad), "$.dateien", "Datei");
+  return s.probleme;
+}
+
+// server/scan.ts
+var PFADE = {
+  modul: "Lernprogramm/00_Status/modul.json",
+  planDir: "Lernprogramm/03_Plan",
+  fortschritt: "Lernprogramm/06_Fortschritt/fortschritt.json",
+  planung: "Lernprogramm/00_Status/planung.json",
+  inventar: "Lernprogramm/01_Inventar/inventar.json",
+  laeufe: "Lernprogramm/00_Status/laeufe",
+  material: "Material",
+  einstellungen: "einstellungen.json"
+  // relativ zur Wurzel
+};
+var VERSTECKT = /* @__PURE__ */ new Set([".DS_Store", "node_modules", ".git", "Thumbs.db", ".Trash"]);
+var istVersteckt = (name) => name.startsWith(".") || name.startsWith("~$") || VERSTECKT.has(name);
+var DOK_ENDUNGEN = /* @__PURE__ */ new Set([".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".svg", ".html", ".csv", ".apkg"]);
+var DOK_AUSSCHLUSS = ["Lernprogramm/01_Inventar/text", "Lernprogramm/99_Archiv", "Lernprogramm/00_Status/laeufe"];
+async function leseJson(datei) {
+  try {
+    const roh = await fsp.readFile(datei, "utf8");
+    try {
+      return { daten: JSON.parse(roh.replace(/^﻿/, "")) };
+    } catch (e) {
+      return { fehler: `JSON nicht lesbar: ${e.message}` };
+    }
+  } catch (e) {
+    if (e.code === "ENOENT") return { fehlt: true };
+    return { fehler: e.message };
+  }
+}
+async function walk(dir, basis, opts, tiefe = 0, zaehler = { n: 0 }) {
+  if (tiefe > (opts.maxTiefe ?? 8) || zaehler.n > 6e3) return [];
+  let eintraege;
+  try {
+    eintraege = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const e of eintraege) {
+    if (istVersteckt(e.name)) continue;
+    const abs = path.join(dir, e.name);
+    const rel = path.relative(basis, abs).split(path.sep).join("/");
+    if (opts.ausschluss?.some((a) => rel === a || rel.startsWith(a + "/"))) continue;
+    zaehler.n++;
+    if (e.isDirectory()) {
+      out.push({ pfad: rel, name: e.name, typ: "ordner", kinder: await walk(abs, basis, opts, tiefe + 1, zaehler) });
+    } else if (e.isFile() || e.isSymbolicLink()) {
+      if (opts.filter && !opts.filter(e.name)) continue;
+      try {
+        const st = await fsp.stat(abs);
+        out.push({ pfad: rel, name: e.name, typ: "datei", groesse: st.size, geaendert: st.mtimeMs });
+      } catch {
+      }
+    }
+  }
+  out.sort((a, b) => a.typ === b.typ ? a.name.localeCompare(b.name, "de", { numeric: true }) : a.typ === "ordner" ? -1 : 1);
+  return out;
+}
+function flach(eintraege, out = []) {
+  for (const e of eintraege) {
+    if (e.typ === "datei") out.push(e);
+    else if (e.kinder) flach(e.kinder, out);
+  }
+  return out;
+}
+async function scanModul(moduleDir2, id) {
+  const ordner = path.join(moduleDir2, id);
+  const probleme = [];
+  const existiert = (p) => fs.existsSync(path.join(ordner, p));
+  let modul = null;
+  const mj = await leseJson(path.join(ordner, PFADE.modul));
+  if (mj.fehler) probleme.push({ datei: PFADE.modul, meldung: mj.fehler, schwere: "fehler" });
+  else if (!mj.fehlt) {
+    const pr = validateModul(mj.daten, PFADE.modul, existiert);
+    probleme.push(...pr);
+    if (mj.daten && typeof mj.daten === "object" && typeof mj.daten.titel === "string") modul = mj.daten;
+  }
+  const plaene = [];
+  const planDir = path.join(ordner, PFADE.planDir);
+  let planDateien = [];
+  try {
+    planDateien = (await fsp.readdir(planDir)).filter((f) => f.endsWith(".plan.json") && !f.startsWith("."));
+  } catch {
+  }
+  for (const f of planDateien.sort()) {
+    const rel = `${PFADE.planDir}/${f}`;
+    const pj = await leseJson(path.join(planDir, f));
+    if (pj.fehler) {
+      probleme.push({ datei: rel, meldung: pj.fehler, schwere: "fehler" });
+      continue;
+    }
+    const erwarteteId = f.replace(/\.plan\.json$/, "");
+    const pr = validatePlan(pj.daten, rel, { modul, erwarteteId, dateiExistiert: existiert });
+    probleme.push(...pr);
+    const d = pj.daten;
+    if (d && typeof d === "object" && Array.isArray(d.einheiten) && typeof d.id === "string") {
+      const einheiten = d.einheiten.filter(
+        (e) => e && typeof e.id === "string" && typeof e.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.datum)
+      );
+      plaene.push({ ...d, titel: d.titel ?? d.id, zeitraum: d.zeitraum ?? { start: "", ende: "" }, einheiten });
+    }
+  }
+  probleme.push(...validatePlanIdsAcross(plaene, PFADE.planDir));
+  const fj = await leseJson(path.join(ordner, PFADE.fortschritt));
+  if (fj.fehler) probleme.push({ datei: PFADE.fortschritt, meldung: fj.fehler, schwere: "fehler" });
+  const fortschritt = normalizeFortschritt(fj.daten);
+  let planung = null;
+  const pj2 = await leseJson(path.join(ordner, PFADE.planung));
+  if (pj2.fehler) probleme.push({ datei: PFADE.planung, meldung: pj2.fehler, schwere: "fehler" });
+  else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+  const materialPfade = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 })).map((e) => e.pfad);
+  const materialDateien = materialPfade.length;
+  let inventar = null;
+  const ij = await leseJson(path.join(ordner, PFADE.inventar));
+  if (ij.fehler) probleme.push({ datei: PFADE.inventar, meldung: ij.fehler, schwere: "fehler" });
+  else if (!ij.fehlt) {
+    probleme.push(...validateInventar(ij.daten, PFADE.inventar, existiert));
+    const d = ij.daten;
+    if (d && Array.isArray(d.dateien)) inventar = { ...d, dateien: d.dateien.filter((e) => e && typeof e.pfad === "string") };
+  }
+  if (inventar) {
+    const bekannt = new Set(inventar.dateien.map((e) => e.pfad));
+    for (const p of materialPfade)
+      if (!bekannt.has(p)) probleme.push({ datei: PFADE.inventar, meldung: `Datei fehlt im Inventar (noch nicht eingelesen): ${p}`, schwere: "warnung" });
+  }
+  const lp = path.join(ordner, "Lernprogramm");
+  const hatLernprogramm = fs.existsSync(lp);
+  const dokumenteGefunden = hatLernprogramm ? flach(
+    await walk(lp, ordner, {
+      ausschluss: DOK_AUSSCHLUSS,
+      filter: (n) => DOK_ENDUNGEN.has(path.extname(n).toLowerCase())
+    })
+  ).map((e) => ({ pfad: e.pfad, groesse: e.groesse ?? 0, geaendert: e.geaendert ?? 0 })) : [];
+  return {
+    id,
+    ordner,
+    modul,
+    plaene,
+    fortschritt,
+    planung,
+    dokumenteGefunden,
+    materialDateien,
+    materialPfade,
+    inventar,
+    hatLernprogramm,
+    probleme
+  };
+}
+async function leseEinstellungen(root2) {
+  const r = await leseJson(path.join(root2, PFADE.einstellungen));
+  return normalizeEinstellungen(r.daten);
+}
+async function scanAlles(root2, moduleDir2) {
+  await fsp.mkdir(moduleDir2, { recursive: true });
+  const eintraege = await fsp.readdir(moduleDir2, { withFileTypes: true });
+  const ids = eintraege.filter((e) => e.isDirectory() && !istVersteckt(e.name)).map((e) => e.name).sort((a, b) => a.localeCompare(b, "de", { numeric: true }));
+  const module = await Promise.all(ids.map((id) => scanModul(moduleDir2, id)));
+  return { root: root2, moduleDir: moduleDir2, plattform: process.platform, module, einstellungen: await leseEinstellungen(root2), erzeugt: (/* @__PURE__ */ new Date()).toISOString() };
+}
+async function dateibaum(ordner) {
+  return walk(ordner, ordner, { ausschluss: ["Lernprogramm/01_Inventar/text"], maxTiefe: 10 });
+}
+
+// server/schreiben.ts
+import fs2 from "node:fs";
+import fsp2 from "node:fs/promises";
+import path2 from "node:path";
+import { pipeline } from "node:stream/promises";
+
+// shared/ops.ts
+var jetzt = () => {
+  const d = /* @__PURE__ */ new Date();
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(off / 60)}:${pad(off % 60)}`;
+};
+var heute = () => jetzt().slice(0, 10);
+var STATUS = ["erledigt", "schwer", "uebersprungen"];
+var STUFEN = ["nie", "unsicher", "mit_anleitung", "sicher"];
+function wendeOpAn(f, op) {
+  switch (op.op) {
+    case "aufgabe": {
+      if (typeof op.key !== "string" || !op.key.includes("/")) throw new Error("ung\xFCltiger Schl\xFCssel");
+      if (op.status === null) {
+        delete f.aufgaben[op.key];
+      } else {
+        if (!STATUS.includes(op.status)) throw new Error("ung\xFCltiger Status");
+        const alt = f.aufgaben[op.key];
+        f.aufgaben[op.key] = {
+          status: op.status,
+          am: jetzt(),
+          ...op.minuten !== void 0 ? { minuten: Math.max(0, Math.round(op.minuten)) } : alt?.minuten ? { minuten: alt.minuten } : {},
+          ...op.notiz !== void 0 ? op.notiz ? { notiz: String(op.notiz).slice(0, 2e3) } : {} : alt?.notiz ? { notiz: alt.notiz } : {}
+        };
+      }
+      break;
+    }
+    case "minuten": {
+      const alt = f.aufgaben[op.key];
+      const minuten = Math.max(0, Math.round((alt?.minuten ?? 0) + op.minuten));
+      if (alt) f.aufgaben[op.key] = { ...alt, minuten };
+      else throw new Error("Minuten nur f\xFCr abgehakte Aufgaben \u2013 Status mitsenden");
+      break;
+    }
+    case "verschieben": {
+      if (!isValidDate(op.von)) throw new Error("ung\xFCltiges von-Datum");
+      if (op.nach === null || op.nach === op.von) delete f.verschiebungen[op.key];
+      else {
+        if (!isValidDate(op.nach)) throw new Error("ung\xFCltiges nach-Datum");
+        f.verschiebungen[op.key] = { von: op.von, nach: op.nach, am: jetzt() };
+      }
+      break;
+    }
+    case "thema": {
+      if (!STUFEN.includes(op.stufe)) throw new Error("ung\xFCltige Stufe");
+      const verlauf = f.themen[op.id] ?? [];
+      const h = heute();
+      if (verlauf.length && verlauf[verlauf.length - 1].am === h) verlauf[verlauf.length - 1] = { stufe: op.stufe, am: h };
+      else verlauf.push({ stufe: op.stufe, am: h });
+      f.themen[op.id] = verlauf;
+      break;
+    }
+    case "abschluss": {
+      if (op.am === null) delete f.abgeschlossen;
+      else if (isValidDate(op.am)) f.abgeschlossen = op.am;
+      else throw new Error("ung\xFCltiges Datum");
+      break;
+    }
+    default:
+      throw new Error("unbekannte Operation");
+  }
+  f.aktualisiert = jetzt();
+  return f;
+}
+
+// server/schreiben.ts
+var ketten = /* @__PURE__ */ new Map();
+function seriell(schluessel, fn) {
+  const vorher = ketten.get(schluessel) ?? Promise.resolve();
+  const next = vorher.then(fn, fn);
+  ketten.set(
+    schluessel,
+    next.catch(() => void 0)
+  );
+  return next;
+}
+async function atomarSchreiben(datei, inhalt) {
+  await fsp2.mkdir(path2.dirname(datei), { recursive: true });
+  const tmp = path2.join(path2.dirname(datei), `.${path2.basename(datei)}.${process.pid}.${Date.now()}.tmp`);
+  await fsp2.writeFile(tmp, inhalt, "utf8");
+  await fsp2.rename(tmp, datei);
+}
+async function fortschrittAendern(modulOrdner, ops) {
+  const datei = path2.join(modulOrdner, PFADE.fortschritt);
+  return seriell(datei, async () => {
+    let f;
+    try {
+      f = normalizeFortschritt(JSON.parse(await fsp2.readFile(datei, "utf8")));
+    } catch (e) {
+      if (e.code !== "ENOENT" && fs2.existsSync(datei)) {
+        await fsp2.copyFile(datei, `${datei}.defekt-${Date.now()}`);
+      }
+      f = normalizeFortschritt(null);
+    }
+    for (const op of ops) wendeOpAn(f, op);
+    const sortiert = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+    const aus = {
+      schema: f.schema,
+      hinweis: "Wird vom Lerndashboard geschrieben. Claude liest diese Datei nur (siehe Prompt, Abschnitt Dashboard-Kontrakt).",
+      aktualisiert: f.aktualisiert,
+      ...f.abgeschlossen ? { abgeschlossen: f.abgeschlossen } : {},
+      aufgaben: sortiert(f.aufgaben),
+      verschiebungen: sortiert(f.verschiebungen),
+      themen: sortiert(f.themen)
+    };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return f;
+  });
+}
+async function planungSpeichern(modulOrdner, roh) {
+  const datei = path2.join(modulOrdner, PFADE.planung);
+  return seriell(datei, async () => {
+    const p = normalizePlanung(roh, heute());
+    p.aktualisiert = jetzt();
+    const aus = { ...p, hinweis_datei: "Wird vom Lerndashboard geschrieben (Tab Planung). Claude liest diese Datei nur." };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return p;
+  });
+}
+async function einstellungenSpeichern(root2, roh) {
+  const datei = path2.join(root2, PFADE.einstellungen);
+  return seriell(datei, async () => {
+    const e = normalizeEinstellungen(roh);
+    e.aktualisiert = jetzt();
+    await atomarSchreiben(datei, JSON.stringify(e, null, 2) + "\n");
+    return e;
+  });
+}
+async function modulAnlegen(moduleDir2, nameRoh) {
+  const name = nameRoh.trim().replace(/\s+/g, " ");
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._()&+-]{0,60}$/u.test(name)) throw new Error("Ung\xFCltiger Name (Buchstaben, Ziffern, Leerzeichen, - _ . erlaubt)");
+  const ordner = path2.join(moduleDir2, name);
+  if (fs2.existsSync(ordner)) return name;
+  await fsp2.mkdir(path2.join(ordner, PFADE.material), { recursive: true });
+  await fsp2.mkdir(path2.join(ordner, "Lernprogramm", "00_Status"), { recursive: true });
+  return name;
+}
+var MAX_UPLOAD = 1024 * 1024 * 1024;
+async function dateiHochladen(modulOrdner, rel, req) {
+  const teile = rel.split("/").filter((t) => t && t !== "." && t !== "..");
+  if (!teile.length || teile.some((t) => t.startsWith(".") || t.length > 200)) throw Object.assign(new Error("ung\xFCltiger Dateipfad"), { status: 400 });
+  const basis = path2.join(modulOrdner, PFADE.material);
+  let ziel = path2.join(basis, ...teile);
+  if (!ziel.startsWith(basis + path2.sep)) throw Object.assign(new Error("Pfad au\xDFerhalb von Material/"), { status: 403 });
+  const laenge = Number(req.headers["content-length"] ?? 0);
+  if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu gro\xDF (max. 1 GB)"), { status: 413 });
+  await fsp2.mkdir(path2.dirname(ziel), { recursive: true });
+  if (fs2.existsSync(ziel)) {
+    const ext = path2.extname(ziel);
+    const stamm = ziel.slice(0, ziel.length - ext.length);
+    let n = 2;
+    while (fs2.existsSync(`${stamm} (${n})${ext}`)) n++;
+    ziel = `${stamm} (${n})${ext}`;
+  }
+  const tmp = path2.join(path2.dirname(ziel), `.${path2.basename(ziel)}.${Date.now()}.upload.tmp`);
+  try {
+    await pipeline(req, fs2.createWriteStream(tmp));
+    await fsp2.rename(tmp, ziel);
+  } catch (e) {
+    await fsp2.rm(tmp, { force: true });
+    throw e;
+  }
+  return path2.relative(modulOrdner, ziel).split(path2.sep).join("/");
+}
+
+// server/claude.ts
+import fs3 from "node:fs";
+import fsp3 from "node:fs/promises";
+import os from "node:os";
+import path3 from "node:path";
+import { execFile, spawn } from "node:child_process";
+var HOME = os.homedir();
+function suchPfad() {
+  const extra = [
+    path3.dirname(process.execPath),
+    // node für npm-installierte claude-Version
+    path3.join(HOME, ".local/bin"),
+    path3.join(HOME, ".claude/local"),
+    path3.join(HOME, ".npm-global/bin"),
+    path3.join(HOME, ".volta/bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/Library/TeX/texbin",
+    "/usr/bin",
+    "/bin"
+  ];
+  return [.../* @__PURE__ */ new Set([...(process.env.PATH ?? "").split(":").filter(Boolean), ...extra])].join(":");
+}
+var info = { verfuegbar: false };
+var claudeInfo = () => info;
+async function claudeSuchen() {
+  const kandidaten = [process.env.LERNDASHBOARD_CLAUDE, ...suchPfad().split(":").map((d) => path3.join(d, "claude"))].filter(Boolean);
+  for (const k of kandidaten) {
+    try {
+      await fsp3.access(k, fs3.constants.X_OK);
+    } catch {
+      continue;
+    }
+    const version = await new Promise(
+      (ok) => execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15e3 }, (err, out) => ok(err ? null : String(out).trim()))
+    );
+    if (version) {
+      info = { verfuegbar: true, pfad: k, version, ...await anmeldung(k) };
+      return info;
+    }
+  }
+  info = { verfuegbar: false, fehler: "Claude Code (CLI \u201Eclaude\u201C) wurde nicht gefunden." };
+  return info;
+}
+function anmeldung(pfad) {
+  return new Promise(
+    (ok) => execFile(pfad, ["auth", "status"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15e3 }, (err, out) => {
+      let methode;
+      try {
+        methode = JSON.parse(String(out)).authMethod;
+      } catch {
+      }
+      const code = err?.code;
+      ok({ angemeldet: !err ? true : code === 1 ? false : void 0, anmeldung: typeof methode === "string" ? methode : void 0 });
+    })
+  );
+}
+var ERLAUBT = [
+  "Read",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "Glob",
+  "Grep",
+  "LS",
+  "Task",
+  "Agent",
+  "TodoWrite",
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskList",
+  "Bash(pdftotext *)",
+  "Bash(pdfinfo *)",
+  "Bash(pdftoppm *)",
+  "Bash(pdfimages *)",
+  "Bash(ocrmypdf *)",
+  "Bash(tesseract *)",
+  "Bash(shasum *)",
+  "Bash(node App/dist/lerndashboard.mjs *)",
+  "Bash(ls *)",
+  "Bash(find *)",
+  "Bash(wc *)",
+  "Bash(file *)",
+  "Bash(head *)",
+  "Bash(tail *)",
+  "Bash(grep *)",
+  "Bash(sort *)",
+  "Bash(date *)",
+  "Bash(mkdir *)",
+  "Bash(cp *)",
+  "Bash(mv *)",
+  "Bash(python3 *)",
+  "Bash(pdflatex *)",
+  "Bash(latexmk *)"
+];
+var ZUSATZ_SYSTEMPROMPT = `Du wurdest aus dem Lerndashboard gestartet und l\xE4ufst unbeaufsichtigt (claude -p).
+Arbeite strikt nach Prompts/Lernprogramm-Prompt.md (vollst\xE4ndig lesen). Stelle keine R\xFCckfragen \u2013
+niemand kann antworten. Triff begr\xFCndete Annahmen, markiere sie und trage offene Punkte in
+modul.json \u2192 analyse.hinweise bzw. plan.strategie (Abschnitt \u201EAnnahmen\u201C) ein. F\xFChre eine Aufgabenliste
+(TodoWrite), damit der Fortschritt im Dashboard sichtbar ist. Beende den Lauf mit einer kurzen
+Zusammenfassung auf Deutsch.
+
+Shell-Regeln f\xFCr diesen Lauf (sonst blockiert die Rechtepr\xFCfung den Befehl):
+- Zwischendateien und Hilfsskripte nur unter Module/<Modul>/Lernprogramm/.tmp/ \u2013 nie unter /tmp.
+- Keine Einzeiler mit Variablen, $(\u2026), Schleifen oder verschachtelten Anf\xFChrungszeichen. Mehrschrittige
+  Logik als Skriptdatei schreiben (Write) und mit \u201Epython3 <pfad>\u201C ausf\xFChren.
+- Arbeitsverzeichnis ist der Ordner Lerndashboard; Pfade relativ dazu angeben.
+
+Unterbrechungen: Der Lauf kann durch ein Nutzungslimit abbrechen und wird sp\xE4ter fortgesetzt.
+- Teilaufgaben (Subagenten) im Vordergrund starten \u2013 mehrere parallel in einer Nachricht, nicht im
+  Hintergrund. Beende deinen Zug nie, w\xE4hrend noch Teilaufgaben laufen.
+- Jedes Zwischenergebnis sofort als Datei sichern (Lernprogramm/.tmp/, 01_Inventar/), damit eine
+  Fortsetzung darauf aufbauen kann.`;
+var laeufe = /* @__PURE__ */ new Map();
+var prozesse = /* @__PURE__ */ new Map();
+var timer = /* @__PURE__ */ new Map();
+var melde = () => {
+};
+var setMelder = (f) => melde = f;
+var alleLaeufe = () => [...laeufe.values()];
+var MAX_VERSUCHE = 6;
+var FORTSETZEN_PROMPT = (befehl2) => `Fortsetzung: Der Auftrag \u201E${befehl2}\u201C wurde unterbrochen (Nutzungslimit oder Fehler).
+Setze ihn genau dort fort, wo er stand. Pr\xFCfe zuerst, was bereits vorliegt (Lernprogramm/.tmp/,
+01_Inventar/, 02_Analyse/, modul.json, Aufgabenliste), wiederhole nichts, was schon fertig ist,
+und schlie\xDFe den Auftrag vollst\xE4ndig ab. Teilaufgaben, deren Ergebnis fehlt oder unvollst\xE4ndig ist,
+neu starten \u2013 im Vordergrund.`;
+var zustandsDatei = (modulOrdner) => path3.join(modulOrdner, PFADE.laeufe, "lauf.json");
+function speichere(l, modulOrdner) {
+  try {
+    fs3.mkdirSync(path3.dirname(zustandsDatei(modulOrdner)), { recursive: true });
+    const { ereignisse, ...rest } = l;
+    fs3.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+  } catch {
+  }
+}
+function resetZeit(text, jetzt2 = /* @__PURE__ */ new Date()) {
+  const m = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? 0);
+  const ampm = m[3]?.toLowerCase();
+  if (ampm === "pm" && h < 12) h += 12;
+  if (ampm === "am" && h === 12) h = 0;
+  const d = new Date(jetzt2);
+  d.setHours(h, min, 0, 0);
+  if (d.getTime() <= jetzt2.getTime()) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+var istLimit = (t) => /(session|usage|rate|weekly)\s+limit|limit reached|hit your .*limit/i.test(t);
+var kontexte = /* @__PURE__ */ new Map();
+function planeFortsetzung(l) {
+  clearTimeout(timer.get(l.modul));
+  if (l.status !== "pausiert" || !l.fortsetzen_um) return;
+  const warte = Math.max(3e3, l.fortsetzen_um - Date.now());
+  timer.set(
+    l.modul,
+    setTimeout(() => {
+      const k = kontexte.get(l.modul);
+      if (!k) return;
+      try {
+        laufFortsetzen(l.modul);
+      } catch (e) {
+        console.error("Automatisches Fortsetzen fehlgeschlagen:", e);
+      }
+    }, warte)
+  );
+}
+function laeufeLaden(root2, moduleDir2, modell) {
+  let ids = [];
+  try {
+    ids = fs3.readdirSync(moduleDir2).filter((d) => !d.startsWith("."));
+  } catch {
+    return;
+  }
+  for (const id of ids) {
+    const ordner = path3.join(moduleDir2, id);
+    kontexte.set(id, { root: root2, modulOrdner: ordner, modell });
+    try {
+      const l = JSON.parse(fs3.readFileSync(zustandsDatei(ordner), "utf8"));
+      if (l.status === "laeuft") l.status = "fehler";
+      l.ereignisse = l.ereignisse ?? [];
+      laeufe.set(id, l);
+      planeFortsetzung(l);
+    } catch {
+    }
+  }
+}
+function kurz(s, n = 140) {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "\u2026" : t;
+}
+function werkzeugText(name, input, root2) {
+  const rel = (p) => typeof p === "string" ? path3.relative(root2, p) || p : "";
+  switch (name) {
+    case "Read":
+      return `Liest ${rel(input?.file_path)}`;
+    case "Write":
+      return `Schreibt ${rel(input?.file_path)}`;
+    case "Edit":
+    case "MultiEdit":
+      return `Bearbeitet ${rel(input?.file_path)}`;
+    case "Glob":
+      return `Sucht Dateien: ${kurz(input?.pattern, 80)}`;
+    case "Grep":
+      return `Durchsucht nach \u201E${kurz(input?.pattern, 60)}\u201C`;
+    case "Bash":
+      return `F\xFChrt aus: ${kurz(input?.command, 110)}`;
+    case "Task":
+    case "Agent":
+      return `Startet Teilaufgabe: ${kurz(input?.description ?? input?.prompt, 100)}`;
+    default:
+      return `${name}`;
+  }
+}
+function laufStarten(opts) {
+  if (!info.verfuegbar || !info.pfad) throw Object.assign(new Error("Claude Code ist nicht verf\xFCgbar"), { status: 501 });
+  const alt = laeufe.get(opts.modulId);
+  if (alt?.status === "laeuft") throw Object.assign(new Error("F\xFCr dieses Modul l\xE4uft bereits ein Auftrag"), { status: 409 });
+  clearTimeout(timer.get(opts.modulId));
+  kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
+  const befehl2 = `${opts.auftrag === "vorbereiten" ? "Vorbereiten" : "Planen"} Module/${opts.modulId}`;
+  const f = opts.fortsetzen;
+  const args2 = [
+    "-p",
+    f ? FORTSETZEN_PROMPT(befehl2) : befehl2,
+    ...f?.session_id ? ["--resume", f.session_id] : [],
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    "acceptEdits",
+    "--append-system-prompt",
+    ZUSATZ_SYSTEMPROMPT,
+    "--allowedTools",
+    ...ERLAUBT
+  ];
+  if (opts.modell) args2.push("--model", opts.modell);
+  const lauf = {
+    id: `${Date.now()}`,
+    modul: opts.modulId,
+    auftrag: opts.auftrag,
+    start: f?.start ?? Date.now(),
+    status: "laeuft",
+    versuch: f ? f.versuch : 1,
+    session_id: f?.session_id,
+    ereignisse: [
+      ...f && alt ? alt.ereignisse.slice(-40) : [],
+      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " \u2013 ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl2}` }
+    ],
+    todos: f ? alt?.todos : void 0
+  };
+  laeufe.set(opts.modulId, lauf);
+  speichere(lauf, opts.modulOrdner);
+  const logDir = path3.join(opts.modulOrdner, PFADE.laeufe);
+  fs3.mkdirSync(logDir, { recursive: true });
+  const stempel = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const log = fs3.createWriteStream(path3.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
+  const kind = spawn(info.pfad, args2, {
+    cwd: opts.root,
+    env: { ...process.env, PATH: suchPfad() },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  prozesse.set(opts.modulId, kind);
+  const ereignis = (art, text) => {
+    lauf.ereignisse.push({ zeit: Date.now(), art, text });
+    if (lauf.ereignisse.length > 400) lauf.ereignisse.splice(1, lauf.ereignisse.length - 400);
+    melde();
+  };
+  let limitText = null;
+  let puffer = "";
+  kind.stdout.on("data", (chunk) => {
+    log.write(chunk);
+    puffer += chunk.toString("utf8");
+    let nl;
+    while ((nl = puffer.indexOf("\n")) !== -1) {
+      const zeile = puffer.slice(0, nl).trim();
+      puffer = puffer.slice(nl + 1);
+      if (!zeile) continue;
+      let m;
+      try {
+        m = JSON.parse(zeile);
+      } catch {
+        continue;
+      }
+      if (typeof m.session_id === "string" && m.session_id !== lauf.session_id) {
+        lauf.session_id = m.session_id;
+        speichere(lauf, opts.modulOrdner);
+      }
+      if (m.type === "system" && m.subtype === "init") {
+        ereignis("info", `Modell: ${m.model ?? "?"}`);
+      } else if (m.type === "assistant" && Array.isArray(m.message?.content)) {
+        if (m.parent_tool_use_id) continue;
+        for (const c of m.message.content) {
+          if (c.type === "text" && c.text?.trim()) {
+            if (istLimit(c.text)) limitText = c.text;
+            ereignis(istLimit(c.text) ? "fehler" : "text", kurz(c.text, 600));
+          }
+          if (c.type === "tool_use") {
+            if (Array.isArray(c.input?.todos)) {
+              lauf.todos = c.input.todos.map((t) => ({ text: kurz(t.content ?? t.activeForm ?? t.subject, 120), status: String(t.status ?? "pending") }));
+              melde();
+            } else if (c.name === "TaskCreate" && c.input?.subject) {
+              lauf.todos = [...lauf.todos ?? [], { text: kurz(c.input.subject, 120), status: "pending" }];
+              melde();
+            } else ereignis("werkzeug", werkzeugText(c.name, c.input, opts.root));
+          }
+        }
+      } else if (m.type === "result") {
+        const text = typeof m.result === "string" ? m.result : "";
+        lauf.kosten_usd = typeof m.total_cost_usd === "number" ? m.total_cost_usd : lauf.kosten_usd;
+        if (m.is_error && istLimit(text)) {
+          limitText = text;
+          setTimeout(() => kind.kill("SIGTERM"), 3e3).unref();
+        } else if (text) lauf.ergebnis = text;
+        if (m.subtype && m.subtype !== "success") ereignis("fehler", `Lauf endete mit \u201E${m.subtype}\u201C`);
+      }
+    }
+  });
+  let stderr = "";
+  kind.stderr.on("data", (c) => {
+    stderr += c.toString("utf8");
+    if (stderr.length > 8e3) stderr = stderr.slice(-8e3);
+    if (istLimit(stderr)) limitText = limitText ?? kurz(stderr, 300);
+  });
+  kind.on("error", (e) => {
+    lauf.status = "fehler";
+    lauf.ende = Date.now();
+    ereignis("fehler", e.message);
+    speichere(lauf, opts.modulOrdner);
+  });
+  kind.on("close", (code, signal) => {
+    log.end();
+    prozesse.delete(opts.modulId);
+    lauf.ende = Date.now();
+    if (lauf.status === "abgebrochen") {
+      ereignis("info", "Abgebrochen.");
+    } else if (lauf.status === "pausiert" && !limitText) {
+    } else if (limitText) {
+      const reset = resetZeit(limitText);
+      if ((lauf.versuch ?? 1) >= MAX_VERSUCHE) {
+        lauf.status = "fehler";
+        ereignis("fehler", `Nutzungslimit erreicht; nach ${MAX_VERSUCHE} Versuchen nicht mehr automatisch fortgesetzt.`);
+      } else {
+        lauf.status = "pausiert";
+        lauf.limit = kurz(limitText, 200);
+        lauf.fortsetzen_um = (reset ?? Date.now() + 30 * 6e4) + 2 * 6e4;
+        ereignis("info", `Pausiert: Nutzungslimit erreicht. Geht automatisch um ${new Date(lauf.fortsetzen_um).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} weiter.`);
+      }
+    } else {
+      lauf.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
+      if (lauf.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
+      ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
+    }
+    speichere(lauf, opts.modulOrdner);
+    planeFortsetzung(lauf);
+    melde();
+  });
+  melde();
+  return lauf;
+}
+function laufFortsetzen(modulId, modell) {
+  const alt = laeufe.get(modulId);
+  const k = kontexte.get(modulId);
+  if (!alt || !k) throw Object.assign(new Error("Kein unterbrochener Lauf f\xFCr dieses Modul"), { status: 404 });
+  if (alt.status === "laeuft") throw Object.assign(new Error("Der Lauf l\xE4uft bereits"), { status: 409 });
+  return laufStarten({
+    root: k.root,
+    modulId,
+    modulOrdner: k.modulOrdner,
+    auftrag: alt.auftrag,
+    modell: modell ?? k.modell,
+    fortsetzen: { session_id: alt.session_id, versuch: (alt.versuch ?? 1) + 1, start: alt.start }
+  });
+}
+function laufVerwerfen(modulId) {
+  clearTimeout(timer.get(modulId));
+  const l = laeufe.get(modulId);
+  const k = kontexte.get(modulId);
+  if (!l || l.status === "laeuft") return false;
+  l.status = "abgebrochen";
+  l.fortsetzen_um = void 0;
+  if (k) speichere(l, k.modulOrdner);
+  melde();
+  return true;
+}
+function laufAbbrechen(modulId) {
+  const p = prozesse.get(modulId);
+  const l = laeufe.get(modulId);
+  if (!l) return false;
+  clearTimeout(timer.get(modulId));
+  l.status = "abgebrochen";
+  l.fortsetzen_um = void 0;
+  if (p) {
+    p.kill("SIGTERM");
+    setTimeout(() => p.kill("SIGKILL"), 5e3).unref();
+  } else {
+    const k = kontexte.get(modulId);
+    if (k) speichere(l, k.modulOrdner);
+    melde();
+  }
+  return true;
+}
+function alleAbbrechen() {
+  for (const [id, p] of prozesse) {
+    const l = laeufe.get(id);
+    const k = kontexte.get(id);
+    if (l && k) {
+      l.status = "pausiert";
+      l.fortsetzen_um = Date.now();
+      speichere(l, k.modulOrdner);
+    }
+    p.kill("SIGTERM");
+  }
+}
+
+// shared/version.ts
+var VERSION = "2.5.0";
+
+// server/main.ts
+var hier = path4.dirname(fileURLToPath(import.meta.url));
+var appDir = path4.resolve(hier, "..");
+function argWert(args2, name) {
+  const i = args2.indexOf(name);
+  if (i !== -1 && args2[i + 1]) return args2[i + 1];
+  const pre = args2.find((a) => a.startsWith(name + "="));
+  return pre?.slice(name.length + 1);
+}
+var args = process.argv.slice(2);
+var befehl = args[0] && (!args[0].startsWith("-") || ["--version", "--help"].includes(args[0])) ? args[0] : "serve";
+var root = path4.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path4.resolve(appDir, ".."));
+var moduleDir = path4.join(root, "Module");
+if (befehl === "validate") await validieren(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
+else if (befehl === "serve") await starten();
+else if (befehl === "version" || befehl === "--version") console.log(VERSION);
+else if (befehl === "help" || befehl === "--help") hilfe();
+else {
+  console.error(`Unbekannter Befehl "${befehl}".`);
+  hilfe();
+  process.exit(2);
+}
+function hilfe() {
+  console.log(`Lerndashboard ${VERSION}
+
+  node App/dist/lerndashboard.mjs serve [--port 4747] [--open] [--root <Ordner>]
+  node App/dist/lerndashboard.mjs validate [Modulname|Modulpfad ...]
+
+  Standard-Wurzel: Ordner \xFCber App/ (enth\xE4lt Module/).`);
+}
+async function validieren(ziele) {
+  const z = await scanAlles(root, moduleDir);
+  let module = z.module;
+  if (ziele.length) {
+    module = z.module.filter((m) => ziele.some((t) => path4.resolve(t) === m.ordner || t.replace(/\/$/, "").split("/").pop() === m.id));
+    if (!module.length) {
+      console.error(`Kein passendes Modul unter ${moduleDir} gefunden (${ziele.join(", ")}).`);
+      process.exit(2);
+    }
+  }
+  let fehler = 0;
+  for (const m of module) {
+    const f = m.probleme.filter((p) => p.schwere === "fehler");
+    const w = m.probleme.filter((p) => p.schwere === "warnung");
+    fehler += f.length;
+    const plan = m.plaene.map((p) => `${p.id} (${p.einheiten.length} Einheiten)`).join(", ") || "keine Pl\xE4ne";
+    console.log(`
+${f.length ? "\u2717" : "\u2713"} ${m.id} \u2014 ${m.modul ? "modul.json ok" : "keine modul.json"}; ${plan}`);
+    for (const p of [...f, ...w]) console.log(`   ${p.schwere === "fehler" ? "FEHLER " : "Warnung"}  ${p.datei}${p.pfad ? " " + p.pfad : ""}: ${p.meldung}`);
+  }
+  console.log(fehler ? `
+${fehler} Fehler.` : "\nAlles g\xFCltig.");
+  process.exit(fehler ? 1 : 0);
+}
+async function starten() {
+  const port = Number(argWert(args, "--port") ?? process.env.PORT ?? 4747);
+  const host = "127.0.0.1";
+  const clientDir = path4.join(appDir, "dist", "client");
+  const url = `http://localhost:${port}`;
+  await claudeSuchen();
+  const scan = async () => ({ ...await scanAlles(root, moduleDir), claude: claudeInfo(), laeufe: [] });
+  let zustand = await scan();
+  let stand = 1;
+  const clients = /* @__PURE__ */ new Set();
+  const senden_alle = (ev, daten) => {
+    for (const c of clients) c.write(`event: ${ev}
+data: ${daten}
+
+`);
+  };
+  let laufTimer = null;
+  setMelder(() => {
+    if (laufTimer) return;
+    laufTimer = setTimeout(() => {
+      laufTimer = null;
+      senden_alle("laeufe", JSON.stringify(alleLaeufe()));
+    }, 250);
+  });
+  laeufeLaden(root, moduleDir, zustand.einstellungen.claude.modell || void 0);
+  process.on("SIGINT", () => (alleAbbrechen(), process.exit(0)));
+  process.on("SIGTERM", () => (alleAbbrechen(), process.exit(0)));
+  let timer2 = null;
+  const neuScannen = () => {
+    if (timer2) clearTimeout(timer2);
+    timer2 = setTimeout(async () => {
+      try {
+        zustand = await scan();
+        stand++;
+        senden_alle("zustand", String(stand));
+      } catch (e) {
+        console.error("Scan fehlgeschlagen:", e);
+      }
+    }, 180);
+  };
+  try {
+    fs4.watch(moduleDir, { recursive: true }, (_ev, datei) => {
+      const d = String(datei ?? "");
+      if (/(^|\/)\.[^/]*\.tmp$/.test(d) || d.endsWith(".DS_Store") || d.includes("/00_Status/laeufe")) return;
+      neuScannen();
+    });
+  } catch (e) {
+    console.warn("Dateibeobachtung nicht verf\xFCgbar, Fallback auf 3-s-Polling:", e.message);
+    setInterval(neuScannen, 3e3);
+  }
+  try {
+    fs4.watch(root, (_ev, datei) => String(datei ?? "") === "einstellungen.json" && neuScannen());
+  } catch {
+  }
+  setInterval(() => {
+    for (const c of clients) c.write(`: ping
+
+`);
+  }, 25e3);
+  const modulOrdner = (id) => {
+    if (typeof id !== "string" || !id || id.includes("/") || id.includes("\\") || id.startsWith(".")) throw httpFehler(400, "ung\xFCltiges Modul");
+    const o = path4.join(moduleDir, id);
+    if (!fs4.existsSync(o)) throw httpFehler(404, "Modul nicht gefunden");
+    return o;
+  };
+  const sichererPfad = (basis, rel) => {
+    if (typeof rel !== "string" || !rel) throw httpFehler(400, "Pfad fehlt");
+    const abs = path4.resolve(basis, rel);
+    if (abs !== basis && !abs.startsWith(basis + path4.sep)) throw httpFehler(403, "Pfad au\xDFerhalb des Modulordners");
+    return abs;
+  };
+  const server = http.createServer(async (req, res) => {
+    try {
+      const hostHeader = (req.headers.host ?? "").split(":")[0];
+      if (!["localhost", "127.0.0.1", "[::1]"].includes(hostHeader)) return senden(res, 403, { fehler: "Host nicht erlaubt" });
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        const origin = req.headers.origin;
+        if (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return senden(res, 403, { fehler: "Origin nicht erlaubt" });
+      }
+      const u = new URL(req.url ?? "/", url);
+      const p = u.pathname;
+      if (p === "/api/zustand" && req.method === "GET") return senden(res, 200, { ...zustand, version: VERSION, claude: claudeInfo(), laeufe: alleLaeufe(), stand });
+      if (p === "/api/version" && req.method === "GET") return senden(res, 200, { version: VERSION, pid: process.pid, root, dienst: process.env.LERNDASHBOARD_DIENST === "1" });
+      if (p === "/api/events") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+        res.write(`event: zustand
+data: ${stand}
+
+`);
+        clients.add(res);
+        req.on("close", () => clients.delete(res));
+        return;
+      }
+      if (p === "/api/baum" && req.method === "GET") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        return senden(res, 200, await dateibaum(o));
+      }
+      if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
+        const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
+        const o = modulOrdner(teile.shift());
+        return dateiSenden(req, res, sichererPfad(o, teile.join("/")));
+      }
+      if (p === "/api/kalender.ics" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache" });
+        return res.end(ics(zustand, u.searchParams.get("modul")));
+      }
+      if (p === "/api/hochladen" && req.method === "PUT") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        const pfad = await dateiHochladen(o, String(u.searchParams.get("pfad") ?? ""), req);
+        return senden(res, 200, { ok: true, pfad });
+      }
+      if (req.method === "POST" || req.method === "PUT") {
+        const body = await jsonBody(req);
+        const meldeZustand = () => {
+          stand++;
+          senden_alle("zustand", String(stand));
+        };
+        if (p === "/api/fortschritt") {
+          const o = modulOrdner(body.modul);
+          const ops = Array.isArray(body.ops) ? body.ops : [body.op];
+          const f = await fortschrittAendern(o, ops);
+          const idx = zustand.module.findIndex((m) => m.ordner === o);
+          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], fortschritt: f };
+          meldeZustand();
+          return senden(res, 200, { ok: true, fortschritt: f });
+        }
+        if (p === "/api/planung") {
+          const o = modulOrdner(body.modul);
+          const pl = await planungSpeichern(o, body.planung);
+          const idx = zustand.module.findIndex((m) => m.ordner === o);
+          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], planung: pl };
+          meldeZustand();
+          return senden(res, 200, { ok: true, planung: pl });
+        }
+        if (p === "/api/einstellungen") {
+          zustand.einstellungen = await einstellungenSpeichern(root, body.einstellungen);
+          meldeZustand();
+          return senden(res, 200, { ok: true, einstellungen: zustand.einstellungen });
+        }
+        if (p === "/api/modul") {
+          const name = await modulAnlegen(moduleDir, String(body.name ?? ""));
+          zustand = await scan();
+          meldeZustand();
+          return senden(res, 200, { ok: true, id: name });
+        }
+        if (p === "/api/claude/start") {
+          const o = modulOrdner(body.modul);
+          const auftrag = body.auftrag === "planen" ? "planen" : "vorbereiten";
+          const lauf = laufStarten({ root, modulId: path4.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || void 0 });
+          return senden(res, 200, { ok: true, lauf });
+        }
+        if (p === "/api/claude/fortsetzen") {
+          const o = modulOrdner(body.modul);
+          return senden(res, 200, { ok: true, lauf: laufFortsetzen(path4.basename(o), zustand.einstellungen.claude.modell || void 0) });
+        }
+        if (p === "/api/claude/verwerfen") {
+          return senden(res, 200, { ok: laufVerwerfen(String(body.modul ?? "")) });
+        }
+        if (p === "/api/claude/stopp") {
+          return senden(res, 200, { ok: laufAbbrechen(String(body.modul ?? "")) });
+        }
+        if (p === "/api/claude/suchen") {
+          const info2 = await claudeSuchen();
+          meldeZustand();
+          return senden(res, 200, info2);
+        }
+        if (p === "/api/oeffnen") {
+          const o = modulOrdner(body.modul);
+          const abs = body.pfad ? sichererPfad(o, body.pfad) : o;
+          if (!fs4.existsSync(abs)) throw httpFehler(404, "Datei nicht gefunden");
+          if (process.platform !== "darwin") throw httpFehler(501, "\xD6ffnen in Apps geht nur auf macOS");
+          const mit = String(body.mit ?? "standard");
+          const a = mit === "vorschau" ? ["-a", "Preview", abs] : mit === "finder" ? ["-R", abs] : [abs];
+          await new Promise((ok, nein) => execFile2("open", a, (err) => err ? nein(httpFehler(500, err.message)) : ok()));
+          return senden(res, 200, { ok: true });
+        }
+        if (p === "/api/module-oeffnen") {
+          if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
+          execFile2("open", [moduleDir]);
+          return senden(res, 200, { ok: true });
+        }
+        if (p === "/api/beenden") {
+          senden(res, 200, { ok: true });
+          alleAbbrechen();
+          setTimeout(() => {
+            if (process.env.LERNDASHBOARD_DIENST === "1") {
+              execFile2("/bin/bash", [path4.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
+            } else process.exit(0);
+          }, 200);
+          return;
+        }
+        if (p === "/api/url-oeffnen") {
+          const ziel = String(body.url ?? "");
+          if (!/^https:\/\/claude\.ai\//.test(ziel)) throw httpFehler(400, "Nur claude.ai-Adressen");
+          if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
+          execFile2("open", [ziel]);
+          return senden(res, 200, { ok: true });
+        }
+      }
+      if (p.startsWith("/api/")) return senden(res, 404, { fehler: "unbekannter Endpunkt" });
+      if (!fs4.existsSync(clientDir)) {
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end("Frontend nicht gebaut. Im Ordner App: pnpm install && pnpm build (oder im Dev-Modus: pnpm dev \u2192 http://localhost:5173)");
+      }
+      let datei = sichererPfadStatic(clientDir, p);
+      if (!datei || !fs4.existsSync(datei) || fs4.statSync(datei).isDirectory()) datei = path4.join(clientDir, "index.html");
+      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+    } catch (e) {
+      const status = e.status ?? 500;
+      if (status === 500) console.error(e);
+      if (!res.headersSent) senden(res, status, { fehler: e.message ?? String(e) });
+      else res.end();
+    }
+  });
+  server.on("error", (e) => {
+    if (e.code === "EADDRINUSE") {
+      console.log(`Port ${port} ist belegt \u2013 l\xE4uft das Dashboard schon? \u2192 ${url}`);
+      if (args.includes("--open") && process.platform === "darwin") execFile2("open", [url]);
+      process.exit(0);
+    }
+    throw e;
+  });
+  server.listen(port, host, () => {
+    console.log(`Lerndashboard ${VERSION} l\xE4uft: ${url}`);
+    console.log(`Wurzel: ${root}`);
+    console.log(`Module: ${zustand.module.map((m) => m.id).join(", ") || "(noch keine)"}`);
+    if (args.includes("--open") && process.platform === "darwin") execFile2("open", [url]);
+  });
+}
+function httpFehler(status, meldung) {
+  const e = new Error(meldung);
+  e.status = status;
+  return e;
+}
+function senden(res, status, daten) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(daten));
+}
+async function jsonBody(req) {
+  const teile = [];
+  let laenge = 0;
+  for await (const c of req) {
+    laenge += c.length;
+    if (laenge > 4e6) throw httpFehler(413, "Anfrage zu gro\xDF");
+    teile.push(c);
+  }
+  if (!laenge) return {};
+  try {
+    return JSON.parse(Buffer.concat(teile).toString("utf8"));
+  } catch {
+    throw httpFehler(400, "ung\xFCltiges JSON");
+  }
+}
+function sichererPfadStatic(basis, p) {
+  const abs = path4.resolve(basis, "." + decodeURIComponent(p));
+  return abs.startsWith(basis) ? abs : null;
+}
+var MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".tex": "text/plain; charset=utf-8",
+  ".csv": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+  ".m": "text/plain; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".m4a": "audio/mp4",
+  ".mp3": "audio/mpeg",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".ico": "image/x-icon"
+};
+async function dateiSenden(req, res, abs, cache = "no-cache") {
+  let st;
+  try {
+    st = await fsp4.stat(abs);
+  } catch {
+    throw httpFehler(404, "Datei nicht gefunden");
+  }
+  if (!st.isFile()) throw httpFehler(400, "Keine Datei");
+  const typ = MIME[path4.extname(abs).toLowerCase()] ?? "application/octet-stream";
+  const headers = {
+    "Content-Type": typ,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": cache,
+    "Last-Modified": st.mtime.toUTCString(),
+    "X-Mtime": String(st.mtimeMs),
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path4.basename(abs))}`
+  };
+  const range = req.headers.range;
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    if (m) {
+      let start = m[1] ? Number(m[1]) : st.size - Number(m[2]);
+      let ende = m[1] && m[2] ? Number(m[2]) : st.size - 1;
+      if (!m[1]) ende = st.size - 1;
+      start = Math.max(0, start);
+      ende = Math.min(st.size - 1, ende);
+      if (start > ende) {
+        res.writeHead(416, { "Content-Range": `bytes */${st.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${ende}/${st.size}`, "Content-Length": ende - start + 1 });
+      if (req.method === "HEAD") return res.end();
+      return fs4.createReadStream(abs, { start, end: ende }).pipe(res);
+    }
+  }
+  res.writeHead(200, { ...headers, "Content-Length": st.size });
+  if (req.method === "HEAD") return res.end();
+  fs4.createReadStream(abs).pipe(res);
+}
+function icsText(s) {
+  return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+}
+function icsFalten(zeile) {
+  const out = [];
+  let rest = zeile;
+  while (Buffer.byteLength(rest) > 74) {
+    let n = 74;
+    while (Buffer.byteLength(rest.slice(0, n)) > 74) n--;
+    out.push(rest.slice(0, n));
+    rest = " " + rest.slice(n);
+  }
+  out.push(rest);
+  return out.join("\r\n");
+}
+function ics(z, nurModul) {
+  const module = (nurModul ? z.module.filter((m) => m.id === nurModul) : z.module).filter((m) => !m.fortschritt.abgeschlossen);
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Lerndashboard//DE", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Lernplan", "X-PUBLISHED-TTL:PT1H"];
+  const d8 = (iso) => iso.replace(/-/g, "");
+  const naechsterTag = (iso) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + 1));
+    return dt.toISOString().slice(0, 10);
+  };
+  const zeitpunkt = (iso, hhmm, plusMin = 0) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    const [h, mi] = hhmm.split(":").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, h, mi + plusMin));
+    return dt.toISOString().slice(0, 16).replace(/[-:]/g, "") + "00";
+  };
+  for (const info2 of alleEinheiten(module)) {
+    const e = info2.einheit;
+    const fertig = info2.erledigt === info2.gesamt;
+    const beschr = aufgabeMitKey(info2).filter((x) => x.aufgabe).map((x) => `${info2.modulTitel}: ${x.aufgabe.titel}${x.aufgabe.dauer_min ? ` (${x.aufgabe.dauer_min} min)` : ""}`).join("\n");
+    L.push("BEGIN:VEVENT", `UID:${info2.modulId}-${info2.plan.id}-${e.id}@lerndashboard`.replace(/\s/g, "_"), `DTSTAMP:${stamp}`);
+    if (e.uhrzeit) {
+      L.push(`DTSTART:${zeitpunkt(info2.datum, e.uhrzeit)}`, `DTEND:${zeitpunkt(info2.datum, e.uhrzeit, info2.minutenGeplant || 60)}`);
+    } else {
+      L.push(`DTSTART;VALUE=DATE:${d8(info2.datum)}`, `DTEND;VALUE=DATE:${d8(naechsterTag(info2.datum))}`, "TRANSP:TRANSPARENT");
+    }
+    L.push(icsFalten(`SUMMARY:${icsText(`${fertig ? "\u2713 " : ""}${info2.modulTitel} \xB7 ${e.titel}`)}`));
+    if (beschr) L.push(icsFalten(`DESCRIPTION:${icsText(beschr)}`));
+    L.push("END:VEVENT");
+  }
+  for (const m of module) {
+    for (const t of m.modul?.termine ?? []) {
+      L.push("BEGIN:VEVENT", `UID:${m.id}-termin-${t.id}@lerndashboard`.replace(/\s/g, "_"), `DTSTAMP:${stamp}`);
+      if (t.uhrzeit) L.push(`DTSTART:${zeitpunkt(t.datum, t.uhrzeit)}`, `DTEND:${zeitpunkt(t.datum, t.uhrzeit, t.dauer_min ?? 90)}`);
+      else L.push(`DTSTART;VALUE=DATE:${d8(t.datum)}`, `DTEND;VALUE=DATE:${d8(naechsterTag(t.datum))}`);
+      L.push(icsFalten(`SUMMARY:${icsText(`${m.modul?.titel ?? m.id}: ${t.titel}`)}`));
+      if (t.ort) L.push(icsFalten(`LOCATION:${icsText(t.ort)}`));
+      L.push("END:VEVENT");
+    }
+  }
+  L.push("END:VCALENDAR");
+  return L.join("\r\n") + "\r\n";
+}

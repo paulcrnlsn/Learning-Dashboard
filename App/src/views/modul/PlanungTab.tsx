@@ -1,0 +1,523 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, Check, CircleDashed, ExternalLink, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
+import type { HilfsmittelProfil, Intensivphase, ModulZustand, Planung, Termin, TerminTyp, Wochentag, Zeitraum } from "../../../shared/types";
+import { STANDARD_PLANUNG } from "../../../shared/types";
+import { isoHeute } from "../../../shared/logik";
+import { api, hrefFuer, useStore } from "../../store";
+import { datumMitWt, dauer, TERMIN_LABEL } from "../../format";
+import { befehl } from "../../befehle";
+import { Karte, Knopf, Kopieren, Segmente, eingabeKlasse } from "../../components/ui";
+import { Markdown } from "../../components/Markdown";
+import { LaufPanel } from "../../components/LaufPanel";
+import { OrdnerDrop } from "../../components/OrdnerDrop";
+import { Zeitleiste } from "../../components/Zeitleiste";
+import { machbarkeit, schritte, zeitleisteAusPlanung, type Schritt } from "../../workflow";
+
+const neueId = (p: string) => `${p}-${Date.now().toString(36)}`;
+
+function startwerte(m: ModulZustand): Planung {
+  if (m.planung) return m.planung;
+  const p = STANDARD_PLANUNG(isoHeute());
+  const v = m.modul?.analyse?.vorschlaege;
+  return {
+    ...p,
+    termine: v?.termine?.length ? v.termine : (m.modul?.termine ?? []),
+    ...(v?.hilfsmittel ? { hilfsmittel: v.hilfsmittel } : {}),
+    ...(v?.hilfsmittel_detail ? { hilfsmittel_detail: v.hilfsmittel_detail } : {}),
+  };
+}
+
+export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
+  const { laeufe, speicherePlanung, starteLauf } = useStore();
+  const [entwurf, setEntwurf] = useState<Planung>(() => startwerte(m));
+  const [speichert, setSpeichert] = useState<"" | "laeuft" | "ok">("");
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const geaendert = useRef(false);
+
+  // Bei Modulwechsel oder wenn erstmals eine planung.json auftaucht neu initialisieren
+  useEffect(() => {
+    if (!geaendert.current) setEntwurf(startwerte(m));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.id, m.modul?.analyse?.stand]);
+
+  const aendern = (f: (p: Planung) => Planung) => {
+    geaendert.current = true;
+    setEntwurf((p) => {
+      const n = f(p);
+      clearTimeout(timer.current);
+      setSpeichert("laeuft");
+      timer.current = setTimeout(async () => {
+        await speicherePlanung(m.id, n);
+        geaendert.current = false;
+        setSpeichert("ok");
+      }, 700);
+      return n;
+    });
+  };
+  const sofortSpeichern = async () => {
+    clearTimeout(timer.current);
+    await speicherePlanung(m.id, entwurf);
+    geaendert.current = false;
+  };
+
+  const lauf = laeufe.filter((l) => l.modul === m.id).at(-1);
+  const laufend = lauf?.status === "laeuft" || lauf?.status === "pausiert" ? lauf.auftrag : undefined;
+  const schr = schritte({ ...m, planung: m.planung }, laufend);
+  const zl = zeitleisteAusPlanung(entwurf);
+  const mb = machbarkeit(m, entwurf);
+
+  const starte = async (auftrag: "vorbereiten" | "planen") => {
+    if (auftrag === "planen") await sofortSpeichern();
+    await starteLauf(m.id, auftrag);
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Ablauf m={m} schritte={schr} laufend={!!laufend} onStart={starte} />
+      {lauf ? <LaufPanel lauf={lauf} /> : null}
+
+      {m.modul?.analyse ? <AnalyseErgebnis m={m} /> : null}
+
+      <div className="flex items-baseline justify-between pt-2">
+        <div>
+          <h2 className="text-base font-semibold">Rahmen für den Lernplan</h2>
+          <p className="mt-0.5 text-[0.86rem] text-text-2">Du legst fest, wann du lernst. Claude plant, was in jeder Einheit passiert, und begründet das im Plan.</p>
+        </div>
+        <span className="flex items-center gap-1.5 text-[0.78rem] text-text-3">
+          {speichert === "laeuft" ? <Loader2 size={13} className="animate-spin" /> : speichert === "ok" ? <Check size={13} /> : null}
+          {speichert === "laeuft" ? "Speichert" : speichert === "ok" ? "Gespeichert" : m.planung ? "" : "Noch nicht gespeichert"}
+        </span>
+      </div>
+
+      {zl ? (
+        <div className="rounded-xl border border-line bg-panel px-5 pb-3 pt-4">
+          <Zeitleiste daten={zl} farbe={farbe} />
+        </div>
+      ) : null}
+
+      <TermineKarte m={m} p={entwurf} aendern={aendern} />
+      <PensumKarte p={entwurf} aendern={aendern} mb={mb} />
+      <ZeitraeumeKarte p={entwurf} aendern={aendern} />
+      <RahmenKarte p={entwurf} aendern={aendern} />
+    </div>
+  );
+}
+
+/* ---------------- Ablauf ---------------- */
+
+function SchrittIcon({ s }: { s: Schritt }) {
+  if (s.status === "fertig") return <span className="grid h-6 w-6 place-items-center rounded-full bg-ok-soft text-ok"><Check size={13} strokeWidth={3} /></span>;
+  if (s.status === "laeuft") return <span className="grid h-6 w-6 place-items-center rounded-full bg-accent-soft text-accent"><Loader2 size={13} className="animate-spin" /></span>;
+  if (s.status === "veraltet") return <span className="grid h-6 w-6 place-items-center rounded-full bg-warn-soft text-warn"><AlertCircle size={13} /></span>;
+  return <span className="grid h-6 w-6 place-items-center rounded-full border border-line-2 text-text-3"><CircleDashed size={12} /></span>;
+}
+
+function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritte: Schritt[]; laufend: boolean; onStart: (a: "vorbereiten" | "planen") => void }) {
+  const { zustand } = useStore();
+  const claude = zustand!.claude;
+  const projektUrl = zustand!.einstellungen.claude.projekt_url;
+  const hatThemen = !!m.modul?.themen?.length;
+
+  const claudeAktion = (auftrag: "vorbereiten" | "planen", schritt: Schritt, label: string, bereit: boolean) => {
+    if (!claude.verfuegbar)
+      return (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Kopieren klein text={befehl(auftrag, m.id)} label="Befehl kopieren" />
+          {projektUrl ? (
+            <Knopf klein variante="leise" onClick={() => api("/api/url-oeffnen", { url: projektUrl }).catch(() => window.open(projektUrl, "_blank"))}>
+              <ExternalLink size={13} /> Claude-Projekt
+            </Knopf>
+          ) : null}
+        </div>
+      );
+    const primaer = schritt.status === "offen" || schritt.status === "veraltet";
+    return (
+      <Knopf klein variante={primaer && bereit ? "primaer" : "normal"} disabled={!bereit || laufend} onClick={() => onStart(auftrag)}>
+        <Sparkles size={13} /> {label}
+      </Knopf>
+    );
+  };
+
+  return (
+    <section className="rounded-xl border border-line bg-panel">
+      <ol className="divide-y divide-line">
+        {s.map((x, i) => (
+          <li key={x.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
+            <SchrittIcon s={x} />
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.92rem]">
+                <span className="mr-1.5 text-text-3">{i + 1}.</span>
+                {x.titel}
+                <span className="ml-2 text-[0.75rem] text-text-3">{x.wer}</span>
+              </div>
+              <div className="text-[0.8rem] text-text-3">{x.text}</div>
+            </div>
+            {x.id === "material" && !m.materialDateien ? null : null}
+            {x.id === "analyse" ? claudeAktion("vorbereiten", x, !m.modul?.analyse ? "Analyse starten" : x.status === "veraltet" ? "Neues Material einlesen" : "Erneut analysieren", m.materialDateien > 0) : null}
+            {x.id === "rahmen" && hatThemen ? (
+              <a href={hrefFuer({ name: "modul", id: m.id, tab: "themen" })}>
+                <Knopf klein variante={x.status === "fertig" ? "leise" : "normal"}>Themen einschätzen</Knopf>
+              </a>
+            ) : null}
+            {x.id === "plan" ? claudeAktion("planen", x, m.plaene.length ? "Lernplan aktualisieren" : "Lernplan erstellen", hatThemen) : null}
+          </li>
+        ))}
+      </ol>
+      {!m.materialDateien ? (
+        <div className="border-t border-line px-5 py-4">
+          <OrdnerDrop modul={m.id} kompakt />
+        </div>
+      ) : null}
+      {!claude.verfuegbar ? (
+        <p className="border-t border-line px-5 py-3 text-[0.8rem] text-text-3">
+          Claude Code wurde auf diesem Mac nicht gefunden. Kopiere den Befehl und sende ihn im Claude-Projekt, das mit dem Ordner Lerndashboard verbunden ist.{" "}
+          <a href="#/einstellungen" className="text-accent hover:underline">
+            Einstellungen
+          </a>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function AnalyseErgebnis({ m }: { m: ModulZustand }) {
+  const a = m.modul!.analyse!;
+  return (
+    <Karte titel="Ergebnis der Analyse" beschreibung={`Stand ${datumMitWt(a.stand)}${a.evidenz ? `. ${a.evidenz}` : ""}`}>
+      {a.zusammenfassung ? (
+        <div className="text-[0.9rem]">
+          <Markdown text={a.zusammenfassung} modul={m.id} basisPfad="Lernprogramm/00_Status/analyse.md" />
+        </div>
+      ) : null}
+      <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[0.82rem] text-text-2">
+        {m.modul?.themen?.length ? <span>{m.modul.themen.length} Themen</span> : null}
+        {a.aufwand_stunden ? <span className="tabular">Aufwand bis Klausurreife ca. {a.aufwand_stunden} h (ohne Vorwissen)</span> : null}
+        {a.material?.kategorien?.map((k) => (
+          <span key={k.name} className="tabular">
+            {k.anzahl} {k.name}
+          </span>
+        ))}
+      </div>
+      {a.hinweise?.length ? (
+        <div className="mt-4">
+          <div className="mb-1 text-[0.8rem] font-medium text-text-2">Hinweise und offene Fragen</div>
+          <ul className="list-disc space-y-0.5 pl-5 text-[0.86rem] text-text-2 marker:text-text-3">
+            {a.hinweise.map((h, i) => (
+              <li key={i}>{h}</li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[0.78rem] text-text-3">Antworten oder Korrekturen kannst du unten unter „Hinweise für Claude“ eintragen.</p>
+        </div>
+      ) : null}
+    </Karte>
+  );
+}
+
+/* ---------------- Formular ---------------- */
+
+type Aendern = (f: (p: Planung) => Planung) => void;
+
+function Zeile({ children, onEntfernen }: { children: React.ReactNode; onEntfernen?: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 py-1.5">
+      {children}
+      {onEntfernen ? (
+        <button onClick={onEntfernen} className="ml-auto rounded-md p-1.5 text-text-3 hover:bg-hover hover:text-bad" aria-label="Entfernen" title="Entfernen">
+          <Trash2 size={14} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function TermineKarte({ m, p, aendern }: { m: ModulZustand; p: Planung; aendern: Aendern }) {
+  const vorschlaege = (m.modul?.analyse?.vorschlaege?.termine ?? []).filter((v) => !p.termine.some((t) => t.datum === v.datum && t.typ === v.typ));
+  const setT = (id: string, teil: Partial<Termin>) => aendern((x) => ({ ...x, termine: x.termine.map((t) => (t.id === id ? { ...t, ...teil } : t)) }));
+  const neu = (typ: TerminTyp) =>
+    aendern((x) => ({ ...x, termine: [...x.termine, { id: neueId(typ), typ, titel: TERMIN_LABEL[typ], datum: "" as string }] }));
+  return (
+    <Karte titel="Prüfungen und Termine" beschreibung="Klausur, Bonustests, Testate, Abgaben. Claude plant Vorbereitung für jeden Termin ein.">
+      {p.termine.map((t) => (
+        <Zeile key={t.id} onEntfernen={() => aendern((x) => ({ ...x, termine: x.termine.filter((y) => y.id !== t.id) }))}>
+          <select value={t.typ} onChange={(e) => setT(t.id, { typ: e.target.value as TerminTyp })} className={`${eingabeKlasse} w-36`}>
+            {(Object.keys(TERMIN_LABEL) as TerminTyp[]).map((k) => (
+              <option key={k} value={k}>
+                {TERMIN_LABEL[k]}
+              </option>
+            ))}
+          </select>
+          <input value={t.titel} onChange={(e) => setT(t.id, { titel: e.target.value })} className={`${eingabeKlasse} min-w-40 flex-1`} placeholder="Bezeichnung" />
+          <input type="date" value={t.datum} onChange={(e) => setT(t.id, { datum: e.target.value })} className={`${eingabeKlasse} w-40`} aria-label="Datum" />
+          <input type="time" value={t.uhrzeit ?? ""} onChange={(e) => setT(t.id, { uhrzeit: e.target.value || undefined })} className={`${eingabeKlasse} w-28`} aria-label="Uhrzeit" />
+        </Zeile>
+      ))}
+      {vorschlaege.length ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-[0.82rem] text-text-2">
+          <span>Von Claude im Material gefunden:</span>
+          {vorschlaege.map((v) => (
+            <Knopf key={v.id} klein variante="normal" onClick={() => aendern((x) => ({ ...x, termine: [...x.termine, v] }))}>
+              <Plus size={13} /> {v.titel}, {datumMitWt(v.datum)}
+            </Knopf>
+          ))}
+        </div>
+      ) : null}
+      <div className="mt-2 flex gap-1.5">
+        <Knopf klein variante="leise" onClick={() => neu("klausur")}>
+          <Plus size={13} /> Klausur
+        </Knopf>
+        <Knopf klein variante="leise" onClick={() => neu("bonustest")}>
+          <Plus size={13} /> Bonustest oder Testat
+        </Knopf>
+        <Knopf klein variante="leise" onClick={() => neu("abgabe")}>
+          <Plus size={13} /> Abgabe
+        </Knopf>
+      </div>
+    </Karte>
+  );
+}
+
+const DAUERN = [45, 60, 90, 120, 150, 180, 240];
+const TAGE: { wert: Wochentag; label: string }[] = [
+  { wert: "mo", label: "Mo" },
+  { wert: "di", label: "Di" },
+  { wert: "mi", label: "Mi" },
+  { wert: "do", label: "Do" },
+  { wert: "fr", label: "Fr" },
+  { wert: "sa", label: "Sa" },
+  { wert: "so", label: "So" },
+];
+
+function PensumKarte({ p, aendern, mb }: { p: Planung; aendern: Aendern; mb: ReturnType<typeof machbarkeit> }) {
+  const pen = p.pensum;
+  const setP = (teil: Partial<Planung["pensum"]>) => aendern((x) => ({ ...x, pensum: { ...x.pensum, ...teil } }));
+  const reicht = mb.bedarf <= mb.verfuegbarMax;
+  return (
+    <Karte titel="Wann du lernst" beschreibung="Du legst Tage und Dauer fest, Claude füllt sie mit dem passenden Stoff.">
+      <div className="grid gap-x-8 gap-y-5 md:grid-cols-2">
+        <Feld label="Lernstart">
+          <input type="date" value={p.lernstart ?? ""} onChange={(e) => aendern((x) => ({ ...x, lernstart: e.target.value }))} className={`${eingabeKlasse} w-44`} />
+        </Feld>
+        <Feld label="Lernende" hinweis="Leer lassen: Tag vor der Klausur">
+          <input type="date" value={p.lernende ?? ""} onChange={(e) => aendern((x) => ({ ...x, lernende: e.target.value || undefined }))} className={`${eingabeKlasse} w-44`} />
+        </Feld>
+        <Feld label="Lerntage" hinweis="An diesen Tagen plant Claude – sonst nirgends">
+          <div className="flex flex-wrap gap-1">
+            {TAGE.map((t) => {
+              const an = pen.lerntage?.includes(t.wert);
+              return (
+                <button
+                  key={t.wert}
+                  type="button"
+                  aria-pressed={!!an}
+                  onClick={() => {
+                    const neu = an ? (pen.lerntage ?? []).filter((x) => x !== t.wert) : [...(pen.lerntage ?? []), t.wert];
+                    setP({ lerntage: neu, max_termine_pro_woche: Math.max(1, neu.length) });
+                  }}
+                  className={`h-8 w-9 rounded-lg border text-[0.8rem] ${an ? "border-accent bg-accent-soft text-accent" : "border-line-2 text-text-2 hover:text-text"}`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+        </Feld>
+        <Feld label="Dauer pro Termin" hinweis="Claude wählt innerhalb der Spanne">
+          <div className="flex items-center gap-2 text-sm text-text-2">
+            <select value={pen.min_dauer_min} onChange={(e) => setP({ min_dauer_min: Number(e.target.value), max_dauer_min: Math.max(pen.max_dauer_min, Number(e.target.value)) })} className={`${eingabeKlasse} w-28`}>
+              {DAUERN.map((d) => (
+                <option key={d} value={d}>
+                  {dauer(d)}
+                </option>
+              ))}
+            </select>
+            bis
+            <select value={pen.max_dauer_min} onChange={(e) => setP({ max_dauer_min: Number(e.target.value), min_dauer_min: Math.min(pen.min_dauer_min, Number(e.target.value)) })} className={`${eingabeKlasse} w-28`}>
+              {DAUERN.map((d) => (
+                <option key={d} value={d}>
+                  {dauer(d)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </Feld>
+        {(pen.lerntage?.length ?? 0) > 1 ? (
+          <Feld label="Davon höchstens pro Woche" hinweis="Weniger als Lerntage: Claude wählt je Woche die passenden">
+            <Segmente
+              label="Termine pro Woche"
+              wert={Math.min(pen.max_termine_pro_woche, pen.lerntage!.length)}
+              onChange={(v) => setP({ max_termine_pro_woche: v })}
+              optionen={Array.from({ length: pen.lerntage!.length }, (_, i) => ({ wert: i + 1, label: `${i + 1}` }))}
+            />
+          </Feld>
+        ) : null}
+        <Feld label="Tageszeit">
+          <Segmente
+            label="Tageszeit"
+            wert={pen.tageszeit ?? "egal"}
+            onChange={(v) => setP({ tageszeit: v })}
+            optionen={[
+              { wert: "egal", label: "Egal" },
+              { wert: "morgens", label: "Morgens" },
+              { wert: "nachmittags", label: "Nachmittags" },
+              { wert: "abends", label: "Abends" },
+            ]}
+          />
+        </Feld>
+      </div>
+      <div className="mt-6 rounded-lg bg-panel-2 px-4 py-3">
+        {mb.bedarf > 0 ? (
+          <>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.86rem]">
+              <span className={reicht ? "text-text" : "text-warn"}>
+                {reicht ? "Der Rahmen reicht voraussichtlich." : "Der Rahmen wird knapp."} Bedarf ca. {Math.round(mb.bedarf)} h, möglich bis {Math.round(mb.verfuegbarMax)} h.
+              </span>
+              <span className="text-[0.76rem] text-text-3">grobe Schätzung aus Themenaufwand und Einschätzung</span>
+            </div>
+            <div className="relative mt-2.5 h-2 overflow-hidden rounded-full bg-line">
+              <div className="absolute inset-y-0 left-0 rounded-full bg-accent/35" style={{ width: "100%" }} />
+              <div className={`absolute inset-y-0 left-0 rounded-full ${reicht ? "bg-accent" : "bg-warn"}`} style={{ width: `${Math.min(100, (mb.bedarf / Math.max(mb.verfuegbarMax, 1)) * 100)}%` }} />
+            </div>
+            {!reicht ? <p className="mt-2 text-[0.8rem] text-text-2">Mehr Termine pro Woche, längere Termine oder eine Intensivphase vor der Klausur schaffen Luft. Claude weist im Plan darauf hin, was gekürzt wird.</p> : null}
+          </>
+        ) : (
+          <span className="text-[0.84rem] text-text-3">Nach der Analyse siehst du hier, ob dein Rahmen voraussichtlich reicht.</span>
+        )}
+      </div>
+    </Karte>
+  );
+}
+
+function ZeitraeumeKarte({ p, aendern }: { p: Planung; aendern: Aendern }) {
+  const setS = (id: string, teil: Partial<Zeitraum>) => aendern((x) => ({ ...x, sperrzeiten: x.sperrzeiten.map((z) => (z.id === id ? { ...z, ...teil } : z)) }));
+  const setI = (id: string, teil: Partial<Intensivphase>) => aendern((x) => ({ ...x, intensivphasen: x.intensivphasen.map((z) => (z.id === id ? { ...z, ...teil } : z)) }));
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Karte titel="Keine Lernzeit" beschreibung="Andere Klausuren, Urlaub, Praktikum. Hier plant Claude nichts für dieses Modul.">
+        {p.sperrzeiten.map((z) => (
+          <Zeile key={z.id} onEntfernen={() => aendern((x) => ({ ...x, sperrzeiten: x.sperrzeiten.filter((y) => y.id !== z.id) }))}>
+            <input type="date" value={z.von} onChange={(e) => setS(z.id, { von: e.target.value })} className={`${eingabeKlasse} w-36`} aria-label="Von" />
+            <input type="date" value={z.bis} onChange={(e) => setS(z.id, { bis: e.target.value })} className={`${eingabeKlasse} w-36`} aria-label="Bis" />
+            <input value={z.grund ?? ""} onChange={(e) => setS(z.id, { grund: e.target.value })} placeholder="Grund" className={`${eingabeKlasse} min-w-24 flex-1`} />
+          </Zeile>
+        ))}
+        <Knopf klein variante="leise" className="mt-2" onClick={() => aendern((x) => ({ ...x, sperrzeiten: [...x.sperrzeiten, { id: neueId("sperre"), von: "", bis: "" }] }))}>
+          <Plus size={13} /> Zeitraum
+        </Knopf>
+      </Karte>
+      <Karte titel="Intensivphasen" beschreibung="Kurzzeit-Lernphasen, z. B. die zwei Wochen vor der Klausur. Hier gilt das Wochenlimit nicht.">
+        {p.intensivphasen.map((z) => (
+          <div key={z.id} className="border-b border-line py-2 last:border-0">
+            <Zeile onEntfernen={() => aendern((x) => ({ ...x, intensivphasen: x.intensivphasen.filter((y) => y.id !== z.id) }))}>
+              <input type="date" value={z.von} onChange={(e) => setI(z.id, { von: e.target.value })} className={`${eingabeKlasse} w-36`} aria-label="Von" />
+              <input type="date" value={z.bis} onChange={(e) => setI(z.id, { bis: e.target.value })} className={`${eingabeKlasse} w-36`} aria-label="Bis" />
+            </Zeile>
+            <div className="flex flex-wrap items-center gap-2 text-[0.82rem] text-text-2">
+              <input type="number" min={1} max={12} step={0.5} value={z.stunden_pro_tag ?? ""} onChange={(e) => setI(z.id, { stunden_pro_tag: e.target.value ? Number(e.target.value) : undefined })} className={`${eingabeKlasse} w-16`} aria-label="Stunden pro Tag" />
+              h an
+              <input type="number" min={1} max={7} value={z.tage_pro_woche ?? ""} onChange={(e) => setI(z.id, { tage_pro_woche: e.target.value ? Number(e.target.value) : undefined })} className={`${eingabeKlasse} w-14`} aria-label="Tage pro Woche" />
+              Tagen pro Woche
+              <input value={z.grund ?? ""} onChange={(e) => setI(z.id, { grund: e.target.value })} placeholder="Ziel, z. B. Klausur" className={`${eingabeKlasse} min-w-24 flex-1`} />
+            </div>
+          </div>
+        ))}
+        <Knopf
+          klein
+          variante="leise"
+          className="mt-2"
+          onClick={() => aendern((x) => ({ ...x, intensivphasen: [...x.intensivphasen, { id: neueId("intensiv"), von: "", bis: "", stunden_pro_tag: 5, tage_pro_woche: 5 }] }))}
+        >
+          <Plus size={13} /> Intensivphase
+        </Knopf>
+      </Karte>
+    </div>
+  );
+}
+
+const HILFSMITTEL: { wert: HilfsmittelProfil; label: string }[] = [
+  { wert: "closed_book", label: "Keine Hilfsmittel" },
+  { wert: "gestellte_fs", label: "Gestellte Formelsammlung" },
+  { wert: "eigene_fs", label: "Eigene Formelsammlung" },
+  { wert: "open_book", label: "Open Book" },
+  { wert: "muendlich", label: "Mündliche Prüfung" },
+];
+
+function RahmenKarte({ p, aendern }: { p: Planung; aendern: Aendern }) {
+  const hinweisWert = useMemo(() => p.hinweise ?? "", [p.hinweise]);
+  return (
+    <Karte titel="Prüfung und Lernstil">
+      <div className="grid gap-x-8 gap-y-5 md:grid-cols-2">
+        <Feld label="Hilfsmittel in der Prüfung">
+          <div className="flex flex-col gap-2">
+            <select value={p.hilfsmittel ?? ""} onChange={(e) => aendern((x) => ({ ...x, hilfsmittel: (e.target.value || undefined) as HilfsmittelProfil | undefined }))} className={`${eingabeKlasse} w-64`}>
+              <option value="">Claude ermittelt aus dem Material</option>
+              {HILFSMITTEL.map((h) => (
+                <option key={h.wert} value={h.wert}>
+                  {h.label}
+                </option>
+              ))}
+            </select>
+            {p.hilfsmittel === "eigene_fs" || p.hilfsmittel === "open_book" ? (
+              <input value={p.hilfsmittel_detail ?? ""} onChange={(e) => aendern((x) => ({ ...x, hilfsmittel_detail: e.target.value }))} placeholder="z. B. 1 Blatt A4, beidseitig, handschriftlich" className={`${eingabeKlasse} w-full`} />
+            ) : null}
+          </div>
+        </Feld>
+        <Feld label="Vorlesung">
+          <Segmente
+            label="Vorlesung"
+            wert={p.vorlesung}
+            onChange={(v) => aendern((x) => ({ ...x, vorlesung: v }))}
+            optionen={[
+              { wert: "ignorieren", label: "Eigene Reihenfolge" },
+              { wert: "vorarbeiten", label: "Vorarbeiten" },
+              { wert: "nachziehen", label: "Nachziehen" },
+            ]}
+          />
+        </Feld>
+        <Feld label="Aufgaben">
+          <Segmente
+            label="Aufgabenstil"
+            wert={p.aufgabenstil}
+            onChange={(v) => aendern((x) => ({ ...x, aufgabenstil: v }))}
+            optionen={[
+              { wert: "viele_leichte", label: "Viele leichte zuerst" },
+              { wert: "ausgewogen", label: "Ausgewogen" },
+              { wert: "wenige_schwere", label: "Wenige schwere" },
+            ]}
+          />
+        </Feld>
+        <Feld label="Probeklausuren">
+          <Segmente
+            label="Probeklausuren"
+            wert={p.probeklausur}
+            onChange={(v) => aendern((x) => ({ ...x, probeklausur: v }))}
+            optionen={[
+              { wert: "frueh", label: "Auch früh als Standortbestimmung" },
+              { wert: "spaet", label: "Erst am Ende" },
+            ]}
+          />
+        </Feld>
+      </div>
+      <Feld label="Hinweise für Claude" className="mt-5">
+        <textarea
+          value={hinweisWert}
+          onChange={(e) => aendern((x) => ({ ...x, hinweise: e.target.value }))}
+          rows={3}
+          placeholder="z. B. Dozent hat Kapitel 7 gestrichen. Laplace-Rücktransformation fällt mir schwer."
+          className="w-full resize-y rounded-lg border border-line-2 bg-panel-2 px-3 py-2 text-sm placeholder:text-text-3"
+        />
+      </Feld>
+    </Karte>
+  );
+}
+
+function Feld({ label, hinweis, children, className = "" }: { label: string; hinweis?: string; children: React.ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <div className="mb-1.5 text-[0.8rem] text-text-2">
+        {label}
+        {hinweis ? <span className="ml-2 text-text-3">{hinweis}</span> : null}
+      </div>
+      {children}
+    </div>
+  );
+}

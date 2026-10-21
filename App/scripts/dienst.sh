@@ -1,0 +1,100 @@
+#!/bin/bash
+# Lerndashboard als Hintergrunddienst (launchd) starten, stoppen, Status anzeigen.
+#   dienst.sh start   – startet (bzw. ersetzt eine alte Version) und öffnet den Browser.
+#                       Läuft danach im Hintergrund weiter, auch nach Neustart des Macs, bis „stop“.
+#   dienst.sh stop    – beendet den Dienst und meldet ihn ab.
+#   dienst.sh status
+set -u
+PORT=4747
+LABEL="de.lerndashboard"
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$HOME/Library/Logs/Lerndashboard.log"
+DOMAIN="gui/$(id -u)"
+URL="http://localhost:$PORT"
+
+finde_node() {
+  if command -v node >/dev/null 2>&1; then command -v node; return; fi
+  for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do [ -x "$p" ] && { echo "$p"; return; }; done
+  if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; command -v node && return; fi
+  return 1
+}
+
+laufende_version() { curl -s --max-time 2 "http://127.0.0.1:$PORT/api/version" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
+
+alte_prozesse_beenden() {
+  # Alles, was auf dem Port lauscht und ein Lerndashboard ist (z. B. aus einem alten Terminalfenster)
+  for pid in $(lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null); do
+    if ps -o command= -p "$pid" | grep -q "lerndashboard.mjs"; then kill "$pid" 2>/dev/null; fi
+  done
+  for _ in $(seq 1 20); do lsof -nP -iTCP:$PORT -sTCP:LISTEN -t >/dev/null 2>&1 || return 0; sleep 0.25; done
+}
+
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+start() {
+  NODE="$(finde_node)" || { echo "Node.js nicht gefunden. Bitte Node 20 oder neuer installieren (https://nodejs.org)."; exit 1; }
+  SOLL="$("$NODE" "$APP_DIR/dist/lerndashboard.mjs" --version)"
+  IST="$(laufende_version)"
+  if [ "$IST" = "$SOLL" ] && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    echo "Lerndashboard $SOLL läuft bereits im Hintergrund."
+    open "$URL"; return 0
+  fi
+  launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+  alte_prozesse_beenden
+  if lsof -nP -iTCP:$PORT -sTCP:LISTEN -t >/dev/null 2>&1; then
+    echo "Port $PORT ist von einem anderen Programm belegt:"; lsof -nP -iTCP:$PORT -sTCP:LISTEN; exit 1
+  fi
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml "$NODE")</string>
+    <string>$(xml "$APP_DIR/dist/lerndashboard.mjs")</string>
+    <string>serve</string>
+  </array>
+  <key>WorkingDirectory</key><string>$(xml "$APP_DIR")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LERNDASHBOARD_DIENST</key><string>1</string>
+    <key>PATH</key><string>$(xml "$(dirname "$NODE")"):$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>$(xml "$LOG")</string>
+  <key>StandardErrorPath</key><string>$(xml "$LOG")</string>
+</dict>
+</plist>
+PL
+  launchctl bootstrap "$DOMAIN" "$PLIST" || { echo "Start fehlgeschlagen. Protokoll: $LOG"; exit 1; }
+  for _ in $(seq 1 40); do
+    [ "$(laufende_version)" = "$SOLL" ] && { echo "Lerndashboard $SOLL läuft im Hintergrund: $URL"; open "$URL"; return 0; }
+    sleep 0.25
+  done
+  echo "Der Dienst antwortet nicht. Letzte Zeilen aus $LOG:"; tail -n 20 "$LOG"; exit 1
+}
+
+stop() {
+  rm -f "$PLIST"   # zuerst, damit nichts neu startet (auch wenn der Dienst selbst „stop“ aufruft)
+  launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+  alte_prozesse_beenden
+  echo "Lerndashboard gestoppt."
+}
+
+status() {
+  V="$(laufende_version)"
+  if [ -n "$V" ]; then echo "Läuft (Version $V): $URL"; else echo "Läuft nicht."; fi
+  [ -f "$PLIST" ] && echo "Als Hintergrunddienst angemeldet (startet bei der Anmeldung)."
+}
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  *) echo "Aufruf: dienst.sh start|stop|status"; exit 2 ;;
+esac

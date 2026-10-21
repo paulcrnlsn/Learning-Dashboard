@@ -1,0 +1,120 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import type { Einstellungen, Fortschritt, FortschrittOp, Planung } from "../shared/types";
+import { normalizeEinstellungen, normalizeFortschritt, normalizePlanung } from "../shared/validate";
+import type { IncomingMessage } from "node:http";
+import { pipeline } from "node:stream/promises";
+import { heute, jetzt, wendeOpAn } from "../shared/ops";
+export { heute, jetzt };
+import { PFADE } from "./scan";
+
+/** Serialisiert Schreibzugriffe pro Datei (verhindert Lost Updates bei schnellen Klicks). */
+const ketten = new Map<string, Promise<unknown>>();
+export function seriell<T>(schluessel: string, fn: () => Promise<T>): Promise<T> {
+  const vorher = ketten.get(schluessel) ?? Promise.resolve();
+  const next = vorher.then(fn, fn);
+  ketten.set(
+    schluessel,
+    next.catch(() => undefined),
+  );
+  return next;
+}
+
+export async function atomarSchreiben(datei: string, inhalt: string) {
+  await fsp.mkdir(path.dirname(datei), { recursive: true });
+  const tmp = path.join(path.dirname(datei), `.${path.basename(datei)}.${process.pid}.${Date.now()}.tmp`);
+  await fsp.writeFile(tmp, inhalt, "utf8");
+  await fsp.rename(tmp, datei);
+}
+
+export async function fortschrittAendern(modulOrdner: string, ops: FortschrittOp[]): Promise<Fortschritt> {
+  const datei = path.join(modulOrdner, PFADE.fortschritt);
+  return seriell(datei, async () => {
+    let f: Fortschritt;
+    try {
+      f = normalizeFortschritt(JSON.parse(await fsp.readFile(datei, "utf8")));
+    } catch (e: any) {
+      if (e.code !== "ENOENT" && fs.existsSync(datei)) {
+        // Kaputte Datei nie stillschweigend überschreiben: Sicherung anlegen
+        await fsp.copyFile(datei, `${datei}.defekt-${Date.now()}`);
+      }
+      f = normalizeFortschritt(null);
+    }
+    for (const op of ops) wendeOpAn(f, op);
+    // Stabile Reihenfolge der Schlüssel → gut lesbare Diffs für Claude
+    const sortiert = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+    const aus = {
+      schema: f.schema,
+      hinweis: "Wird vom Lerndashboard geschrieben. Claude liest diese Datei nur (siehe Prompt, Abschnitt Dashboard-Kontrakt).",
+      aktualisiert: f.aktualisiert,
+      ...(f.abgeschlossen ? { abgeschlossen: f.abgeschlossen } : {}),
+      aufgaben: sortiert(f.aufgaben),
+      verschiebungen: sortiert(f.verschiebungen),
+      themen: sortiert(f.themen),
+    };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return f;
+  });
+}
+
+export async function planungSpeichern(modulOrdner: string, roh: unknown): Promise<Planung> {
+  const datei = path.join(modulOrdner, PFADE.planung);
+  return seriell(datei, async () => {
+    const p = normalizePlanung(roh, heute());
+    p.aktualisiert = jetzt();
+    const aus = { ...p, hinweis_datei: "Wird vom Lerndashboard geschrieben (Tab Planung). Claude liest diese Datei nur." };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return p;
+  });
+}
+
+export async function einstellungenSpeichern(root: string, roh: unknown): Promise<Einstellungen> {
+  const datei = path.join(root, PFADE.einstellungen);
+  return seriell(datei, async () => {
+    const e = normalizeEinstellungen(roh);
+    e.aktualisiert = jetzt();
+    await atomarSchreiben(datei, JSON.stringify(e, null, 2) + "\n");
+    return e;
+  });
+}
+
+export async function modulAnlegen(moduleDir: string, nameRoh: string) {
+  const name = nameRoh.trim().replace(/\s+/g, " ");
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._()&+-]{0,60}$/u.test(name)) throw new Error("Ungültiger Name (Buchstaben, Ziffern, Leerzeichen, - _ . erlaubt)");
+  const ordner = path.join(moduleDir, name);
+  if (fs.existsSync(ordner)) return name; // existiert schon: einfach weiterverwenden (z. B. für Uploads)
+  await fsp.mkdir(path.join(ordner, PFADE.material), { recursive: true });
+  await fsp.mkdir(path.join(ordner, "Lernprogramm", "00_Status"), { recursive: true });
+  return name;
+}
+
+const MAX_UPLOAD = 1024 * 1024 * 1024; // 1 GB pro Datei
+
+/** Datei-Upload (roher Body) nach <Modul>/Material/<rel>; überschreibt nie, hängt bei Konflikt (2) an. */
+export async function dateiHochladen(modulOrdner: string, rel: string, req: IncomingMessage): Promise<string> {
+  const teile = rel.split("/").filter((t) => t && t !== "." && t !== "..");
+  if (!teile.length || teile.some((t) => t.startsWith(".") || t.length > 200)) throw Object.assign(new Error("ungültiger Dateipfad"), { status: 400 });
+  const basis = path.join(modulOrdner, PFADE.material);
+  let ziel = path.join(basis, ...teile);
+  if (!ziel.startsWith(basis + path.sep)) throw Object.assign(new Error("Pfad außerhalb von Material/"), { status: 403 });
+  const laenge = Number(req.headers["content-length"] ?? 0);
+  if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu groß (max. 1 GB)"), { status: 413 });
+  await fsp.mkdir(path.dirname(ziel), { recursive: true });
+  if (fs.existsSync(ziel)) {
+    const ext = path.extname(ziel);
+    const stamm = ziel.slice(0, ziel.length - ext.length);
+    let n = 2;
+    while (fs.existsSync(`${stamm} (${n})${ext}`)) n++;
+    ziel = `${stamm} (${n})${ext}`;
+  }
+  const tmp = path.join(path.dirname(ziel), `.${path.basename(ziel)}.${Date.now()}.upload.tmp`);
+  try {
+    await pipeline(req, fs.createWriteStream(tmp));
+    await fsp.rename(tmp, ziel);
+  } catch (e) {
+    await fsp.rm(tmp, { force: true });
+    throw e;
+  }
+  return path.relative(modulOrdner, ziel).split(path.sep).join("/");
+}

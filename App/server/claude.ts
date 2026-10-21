@@ -1,0 +1,469 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import type { ClaudeInfo, Lauf, LaufEreignis } from "../shared/types";
+import { PFADE } from "./scan";
+
+/** Startet Claude Code headless (`claude -p`) im Wurzelordner und meldet den Verlauf live. */
+
+const HOME = os.homedir();
+
+export function suchPfad(): string {
+  const extra = [
+    path.dirname(process.execPath), // node für npm-installierte claude-Version
+    path.join(HOME, ".local/bin"),
+    path.join(HOME, ".claude/local"),
+    path.join(HOME, ".npm-global/bin"),
+    path.join(HOME, ".volta/bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/Library/TeX/texbin",
+    "/usr/bin",
+    "/bin",
+  ];
+  return [...new Set([...(process.env.PATH ?? "").split(":").filter(Boolean), ...extra])].join(":");
+}
+
+let info: ClaudeInfo = { verfuegbar: false };
+export const claudeInfo = () => info;
+
+export async function claudeSuchen(): Promise<ClaudeInfo> {
+  const kandidaten = [process.env.LERNDASHBOARD_CLAUDE, ...suchPfad().split(":").map((d) => path.join(d, "claude"))].filter(Boolean) as string[];
+  for (const k of kandidaten) {
+    try {
+      await fsp.access(k, fs.constants.X_OK);
+    } catch {
+      continue;
+    }
+    const version = await new Promise<string | null>((ok) =>
+      execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15000 }, (err, out) => ok(err ? null : String(out).trim())),
+    );
+    if (version) {
+      info = { verfuegbar: true, pfad: k, version, ...(await anmeldung(k)) };
+      return info;
+    }
+  }
+  info = { verfuegbar: false, fehler: "Claude Code (CLI „claude“) wurde nicht gefunden." };
+  return info;
+}
+
+/** `claude auth status` (JSON; Exit-Code 0 = angemeldet). Ältere Versionen kennen den Befehl evtl. nicht. */
+function anmeldung(pfad: string): Promise<Pick<ClaudeInfo, "anmeldung" | "angemeldet">> {
+  return new Promise((ok) =>
+    execFile(pfad, ["auth", "status"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15000 }, (err, out) => {
+      let methode: string | undefined;
+      try {
+        methode = JSON.parse(String(out)).authMethod;
+      } catch {
+        /* kein JSON */
+      }
+      const code = (err as any)?.code;
+      ok({ angemeldet: !err ? true : code === 1 ? false : undefined, anmeldung: typeof methode === "string" ? methode : undefined });
+    }),
+  );
+}
+
+/* Werkzeuge, die ein unbeaufsichtigter Lauf ohne Rückfrage nutzen darf.
+   Dateiänderungen im Arbeitsordner erlaubt acceptEdits; alles andere wird abgelehnt. */
+const ERLAUBT = [
+  "Read",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "Glob",
+  "Grep",
+  "LS",
+  "Task",
+  "Agent",
+  "TodoWrite",
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskList",
+  "Bash(pdftotext *)",
+  "Bash(pdfinfo *)",
+  "Bash(pdftoppm *)",
+  "Bash(pdfimages *)",
+  "Bash(ocrmypdf *)",
+  "Bash(tesseract *)",
+  "Bash(shasum *)",
+  "Bash(node App/dist/lerndashboard.mjs *)",
+  "Bash(ls *)",
+  "Bash(find *)",
+  "Bash(wc *)",
+  "Bash(file *)",
+  "Bash(head *)",
+  "Bash(tail *)",
+  "Bash(grep *)",
+  "Bash(sort *)",
+  "Bash(date *)",
+  "Bash(mkdir *)",
+  "Bash(cp *)",
+  "Bash(mv *)",
+  "Bash(python3 *)",
+  "Bash(pdflatex *)",
+  "Bash(latexmk *)",
+];
+
+const ZUSATZ_SYSTEMPROMPT = `Du wurdest aus dem Lerndashboard gestartet und läufst unbeaufsichtigt (claude -p).
+Arbeite strikt nach Prompts/Lernprogramm-Prompt.md (vollständig lesen). Stelle keine Rückfragen –
+niemand kann antworten. Triff begründete Annahmen, markiere sie und trage offene Punkte in
+modul.json → analyse.hinweise bzw. plan.strategie (Abschnitt „Annahmen“) ein. Führe eine Aufgabenliste
+(TodoWrite), damit der Fortschritt im Dashboard sichtbar ist. Beende den Lauf mit einer kurzen
+Zusammenfassung auf Deutsch.
+
+Shell-Regeln für diesen Lauf (sonst blockiert die Rechteprüfung den Befehl):
+- Zwischendateien und Hilfsskripte nur unter Module/<Modul>/Lernprogramm/.tmp/ – nie unter /tmp.
+- Keine Einzeiler mit Variablen, $(…), Schleifen oder verschachtelten Anführungszeichen. Mehrschrittige
+  Logik als Skriptdatei schreiben (Write) und mit „python3 <pfad>“ ausführen.
+- Arbeitsverzeichnis ist der Ordner Lerndashboard; Pfade relativ dazu angeben.
+
+Unterbrechungen: Der Lauf kann durch ein Nutzungslimit abbrechen und wird später fortgesetzt.
+- Teilaufgaben (Subagenten) im Vordergrund starten – mehrere parallel in einer Nachricht, nicht im
+  Hintergrund. Beende deinen Zug nie, während noch Teilaufgaben laufen.
+- Jedes Zwischenergebnis sofort als Datei sichern (Lernprogramm/.tmp/, 01_Inventar/), damit eine
+  Fortsetzung darauf aufbauen kann.`;
+
+const laeufe = new Map<string, Lauf>(); // modulId → letzter Lauf
+const prozesse = new Map<string, ChildProcess>();
+const timer = new Map<string, NodeJS.Timeout>();
+let melde: () => void = () => {};
+export const setMelder = (f: () => void) => (melde = f);
+export const alleLaeufe = () => [...laeufe.values()];
+
+const MAX_VERSUCHE = 6;
+const FORTSETZEN_PROMPT = (befehl: string) => `Fortsetzung: Der Auftrag „${befehl}“ wurde unterbrochen (Nutzungslimit oder Fehler).
+Setze ihn genau dort fort, wo er stand. Prüfe zuerst, was bereits vorliegt (Lernprogramm/.tmp/,
+01_Inventar/, 02_Analyse/, modul.json, Aufgabenliste), wiederhole nichts, was schon fertig ist,
+und schließe den Auftrag vollständig ab. Teilaufgaben, deren Ergebnis fehlt oder unvollständig ist,
+neu starten – im Vordergrund.`;
+
+/** Lauf-Zustand je Modul auf Platte, damit Pausen und Sessions einen Server-Neustart überleben */
+const zustandsDatei = (modulOrdner: string) => path.join(modulOrdner, PFADE.laeufe, "lauf.json");
+function speichere(l: Lauf, modulOrdner: string) {
+  try {
+    fs.mkdirSync(path.dirname(zustandsDatei(modulOrdner)), { recursive: true });
+    const { ereignisse, ...rest } = l;
+    fs.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+  } catch {
+    /* nicht kritisch */
+  }
+}
+
+/** „You've hit your session limit · resets 12:30am (Europe/Berlin)“ → Zeitpunkt (lokale Zeit des Macs) */
+export function resetZeit(text: string, jetzt = new Date()): number | null {
+  const m = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? 0);
+  const ampm = m[3]?.toLowerCase();
+  if (ampm === "pm" && h < 12) h += 12;
+  if (ampm === "am" && h === 12) h = 0;
+  const d = new Date(jetzt);
+  d.setHours(h, min, 0, 0);
+  if (d.getTime() <= jetzt.getTime()) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+const istLimit = (t: string) => /(session|usage|rate|weekly)\s+limit|limit reached|hit your .*limit/i.test(t);
+
+interface Kontext {
+  root: string;
+  modulOrdner: string;
+  modell?: string;
+}
+const kontexte = new Map<string, Kontext>();
+
+function planeFortsetzung(l: Lauf) {
+  clearTimeout(timer.get(l.modul));
+  if (l.status !== "pausiert" || !l.fortsetzen_um) return;
+  const warte = Math.max(3000, l.fortsetzen_um - Date.now());
+  timer.set(
+    l.modul,
+    setTimeout(() => {
+      const k = kontexte.get(l.modul);
+      if (!k) return;
+      try {
+        laufFortsetzen(l.modul);
+      } catch (e) {
+        console.error("Automatisches Fortsetzen fehlgeschlagen:", e);
+      }
+    }, warte),
+  );
+}
+
+/** Beim Serverstart: gespeicherte Läufe laden, Pausen wieder einplanen */
+export function laeufeLaden(root: string, moduleDir: string, modell?: string) {
+  let ids: string[] = [];
+  try {
+    ids = fs.readdirSync(moduleDir).filter((d) => !d.startsWith("."));
+  } catch {
+    return;
+  }
+  for (const id of ids) {
+    const ordner = path.join(moduleDir, id);
+    kontexte.set(id, { root, modulOrdner: ordner, modell });
+    try {
+      const l = JSON.parse(fs.readFileSync(zustandsDatei(ordner), "utf8")) as Lauf;
+      if (l.status === "laeuft") l.status = "fehler"; // Server wurde während des Laufs beendet
+      l.ereignisse = l.ereignisse ?? [];
+      laeufe.set(id, l);
+      planeFortsetzung(l);
+    } catch {
+      /* kein gespeicherter Lauf */
+    }
+  }
+}
+
+function kurz(s: unknown, n = 140): string {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+}
+
+function werkzeugText(name: string, input: any, root: string): string {
+  const rel = (p: unknown) => (typeof p === "string" ? path.relative(root, p) || p : "");
+  switch (name) {
+    case "Read":
+      return `Liest ${rel(input?.file_path)}`;
+    case "Write":
+      return `Schreibt ${rel(input?.file_path)}`;
+    case "Edit":
+    case "MultiEdit":
+      return `Bearbeitet ${rel(input?.file_path)}`;
+    case "Glob":
+      return `Sucht Dateien: ${kurz(input?.pattern, 80)}`;
+    case "Grep":
+      return `Durchsucht nach „${kurz(input?.pattern, 60)}“`;
+    case "Bash":
+      return `Führt aus: ${kurz(input?.command, 110)}`;
+    case "Task":
+    case "Agent":
+      return `Startet Teilaufgabe: ${kurz(input?.description ?? input?.prompt, 100)}`;
+    default:
+      return `${name}`;
+  }
+}
+
+export function laufStarten(opts: {
+  root: string;
+  modulId: string;
+  modulOrdner: string;
+  auftrag: "vorbereiten" | "planen";
+  modell?: string;
+  fortsetzen?: { session_id?: string; versuch: number; start: number };
+}): Lauf {
+  if (!info.verfuegbar || !info.pfad) throw Object.assign(new Error("Claude Code ist nicht verfügbar"), { status: 501 });
+  const alt = laeufe.get(opts.modulId);
+  if (alt?.status === "laeuft") throw Object.assign(new Error("Für dieses Modul läuft bereits ein Auftrag"), { status: 409 });
+  clearTimeout(timer.get(opts.modulId));
+  kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
+
+  const befehl = `${opts.auftrag === "vorbereiten" ? "Vorbereiten" : "Planen"} Module/${opts.modulId}`;
+  const f = opts.fortsetzen;
+  const args = [
+    "-p",
+    f ? FORTSETZEN_PROMPT(befehl) : befehl,
+    ...(f?.session_id ? ["--resume", f.session_id] : []),
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    "acceptEdits",
+    "--append-system-prompt",
+    ZUSATZ_SYSTEMPROMPT,
+    "--allowedTools",
+    ...ERLAUBT,
+  ];
+  if (opts.modell) args.push("--model", opts.modell);
+
+  const lauf: Lauf = {
+    id: `${Date.now()}`,
+    modul: opts.modulId,
+    auftrag: opts.auftrag,
+    start: f?.start ?? Date.now(),
+    status: "laeuft",
+    versuch: f ? f.versuch : 1,
+    session_id: f?.session_id,
+    ereignisse: [
+      ...(f && alt ? alt.ereignisse.slice(-40) : []),
+      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " – ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl}` },
+    ],
+    todos: f ? alt?.todos : undefined,
+  };
+  laeufe.set(opts.modulId, lauf);
+  speichere(lauf, opts.modulOrdner);
+
+  const logDir = path.join(opts.modulOrdner, PFADE.laeufe);
+  fs.mkdirSync(logDir, { recursive: true });
+  const stempel = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const log = fs.createWriteStream(path.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
+
+  const kind = spawn(info.pfad, args, {
+    cwd: opts.root,
+    env: { ...process.env, PATH: suchPfad() },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  prozesse.set(opts.modulId, kind);
+
+  const ereignis = (art: LaufEreignis["art"], text: string) => {
+    lauf.ereignisse.push({ zeit: Date.now(), art, text });
+    if (lauf.ereignisse.length > 400) lauf.ereignisse.splice(1, lauf.ereignisse.length - 400);
+    melde();
+  };
+
+  let limitText: string | null = null;
+  let puffer = "";
+  kind.stdout!.on("data", (chunk: Buffer) => {
+    log.write(chunk);
+    puffer += chunk.toString("utf8");
+    let nl: number;
+    while ((nl = puffer.indexOf("\n")) !== -1) {
+      const zeile = puffer.slice(0, nl).trim();
+      puffer = puffer.slice(nl + 1);
+      if (!zeile) continue;
+      let m: any;
+      try {
+        m = JSON.parse(zeile);
+      } catch {
+        continue;
+      }
+      if (typeof m.session_id === "string" && m.session_id !== lauf.session_id) {
+        lauf.session_id = m.session_id;
+        speichere(lauf, opts.modulOrdner);
+      }
+      if (m.type === "system" && m.subtype === "init") {
+        ereignis("info", `Modell: ${m.model ?? "?"}`);
+      } else if (m.type === "assistant" && Array.isArray(m.message?.content)) {
+        if (m.parent_tool_use_id) continue; // Teilaufgaben-Interna nicht einzeln anzeigen
+        for (const c of m.message.content) {
+          if (c.type === "text" && c.text?.trim()) {
+            if (istLimit(c.text)) limitText = c.text;
+            ereignis(istLimit(c.text) ? "fehler" : "text", kurz(c.text, 600));
+          }
+          if (c.type === "tool_use") {
+            if (Array.isArray(c.input?.todos)) {
+              lauf.todos = c.input.todos.map((t: any) => ({ text: kurz(t.content ?? t.activeForm ?? t.subject, 120), status: String(t.status ?? "pending") }));
+              melde();
+            } else if (c.name === "TaskCreate" && c.input?.subject) {
+              lauf.todos = [...(lauf.todos ?? []), { text: kurz(c.input.subject, 120), status: "pending" }];
+              melde();
+            } else ereignis("werkzeug", werkzeugText(c.name, c.input, opts.root));
+          }
+        }
+      } else if (m.type === "result") {
+        const text = typeof m.result === "string" ? m.result : "";
+        lauf.kosten_usd = typeof m.total_cost_usd === "number" ? m.total_cost_usd : lauf.kosten_usd;
+        if (m.is_error && istLimit(text)) {
+          limitText = text;
+          // Mit erreichtem Limit kann der Prozess nichts mehr tun – sauber beenden
+          setTimeout(() => kind.kill("SIGTERM"), 3000).unref();
+        } else if (text) lauf.ergebnis = text;
+        if (m.subtype && m.subtype !== "success") ereignis("fehler", `Lauf endete mit „${m.subtype}“`);
+      }
+    }
+  });
+  let stderr = "";
+  kind.stderr!.on("data", (c: Buffer) => {
+    stderr += c.toString("utf8");
+    if (stderr.length > 8000) stderr = stderr.slice(-8000);
+    if (istLimit(stderr)) limitText = limitText ?? kurz(stderr, 300);
+  });
+  kind.on("error", (e) => {
+    lauf.status = "fehler";
+    lauf.ende = Date.now();
+    ereignis("fehler", e.message);
+    speichere(lauf, opts.modulOrdner);
+  });
+  kind.on("close", (code, signal) => {
+    log.end();
+    prozesse.delete(opts.modulId);
+    lauf.ende = Date.now();
+    if (lauf.status === "abgebrochen") {
+      ereignis("info", "Abgebrochen.");
+    } else if (lauf.status === "pausiert" && !limitText) {
+      // durch Server-Neustart unterbrochen – Zustand wurde bereits gesichert
+    } else if (limitText) {
+      // Nutzungslimit: pausieren und zur Reset-Zeit automatisch fortsetzen
+      const reset = resetZeit(limitText);
+      if ((lauf.versuch ?? 1) >= MAX_VERSUCHE) {
+        lauf.status = "fehler";
+        ereignis("fehler", `Nutzungslimit erreicht; nach ${MAX_VERSUCHE} Versuchen nicht mehr automatisch fortgesetzt.`);
+      } else {
+        lauf.status = "pausiert";
+        lauf.limit = kurz(limitText, 200);
+        lauf.fortsetzen_um = (reset ?? Date.now() + 30 * 60_000) + 2 * 60_000;
+        ereignis("info", `Pausiert: Nutzungslimit erreicht. Geht automatisch um ${new Date(lauf.fortsetzen_um).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} weiter.`);
+      }
+    } else {
+      lauf.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
+      if (lauf.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
+      ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
+    }
+    speichere(lauf, opts.modulOrdner);
+    planeFortsetzung(lauf);
+    melde();
+  });
+  melde();
+  return lauf;
+}
+
+/** Unterbrochenen Lauf fortsetzen (manuell oder automatisch nach dem Limit-Reset) */
+export function laufFortsetzen(modulId: string, modell?: string): Lauf {
+  const alt = laeufe.get(modulId);
+  const k = kontexte.get(modulId);
+  if (!alt || !k) throw Object.assign(new Error("Kein unterbrochener Lauf für dieses Modul"), { status: 404 });
+  if (alt.status === "laeuft") throw Object.assign(new Error("Der Lauf läuft bereits"), { status: 409 });
+  return laufStarten({
+    root: k.root,
+    modulId,
+    modulOrdner: k.modulOrdner,
+    auftrag: alt.auftrag,
+    modell: modell ?? k.modell,
+    fortsetzen: { session_id: alt.session_id, versuch: (alt.versuch ?? 1) + 1, start: alt.start },
+  });
+}
+
+/** Pausierten oder fehlgeschlagenen Lauf verwerfen (kein automatisches Fortsetzen mehr) */
+export function laufVerwerfen(modulId: string) {
+  clearTimeout(timer.get(modulId));
+  const l = laeufe.get(modulId);
+  const k = kontexte.get(modulId);
+  if (!l || l.status === "laeuft") return false;
+  l.status = "abgebrochen";
+  l.fortsetzen_um = undefined;
+  if (k) speichere(l, k.modulOrdner);
+  melde();
+  return true;
+}
+
+export function laufAbbrechen(modulId: string) {
+  const p = prozesse.get(modulId);
+  const l = laeufe.get(modulId);
+  if (!l) return false;
+  clearTimeout(timer.get(modulId));
+  l.status = "abgebrochen";
+  l.fortsetzen_um = undefined;
+  if (p) {
+    p.kill("SIGTERM");
+    setTimeout(() => p.kill("SIGKILL"), 5000).unref();
+  } else {
+    const k = kontexte.get(modulId);
+    if (k) speichere(l, k.modulOrdner);
+    melde();
+  }
+  return true;
+}
+
+/** Server wird beendet (Update/Neustart): laufende Läufe als pausiert sichern, nach dem Start geht es weiter */
+export function alleAbbrechen() {
+  for (const [id, p] of prozesse) {
+    const l = laeufe.get(id);
+    const k = kontexte.get(id);
+    if (l && k) {
+      l.status = "pausiert";
+      l.fortsetzen_um = Date.now();
+      speichere(l, k.modulOrdner);
+    }
+    p.kill("SIGTERM");
+  }
+}
