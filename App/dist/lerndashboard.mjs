@@ -1524,9 +1524,15 @@ function aenderungenBerechnen(m, heute2, jetzt2 = (/* @__PURE__ */ new Date()).t
   }
   let rahmenDetails = [];
   let rahmenGeaendert = false;
+  const texte = [];
   if (basis?.planung && m.planung) {
     rahmenDetails = rahmenDiff(basis.planung, m.planung);
     rahmenGeaendert = rahmenDetails.length > 0;
+    for (const feld of ["hinweise", "hilfsmittel_detail"]) {
+      const vorher = (basis.planung[feld] ?? "").trim();
+      const jetztT = (m.planung[feld] ?? "").trim();
+      if (vorher !== jetztT) texte.push({ feld, vorher, jetzt: jetztT });
+    }
   } else if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) {
     rahmenGeaendert = true;
     rahmenDetails = ["Rahmen nach dem Plan gespeichert \u2013 fr\xFChere Werte unbekannt, bitte mit dem Plan abgleichen"];
@@ -1582,7 +1588,7 @@ function aenderungenBerechnen(m, heute2, jetzt2 = (/* @__PURE__ */ new Date()).t
     plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
     basis_bekannt: !!basis,
     material: { neu, geaendert, entfernt },
-    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails },
+    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails, ...texte.length ? { texte } : {} },
     einschaetzung,
     fortschritt: { erledigt, schwer, uebersprungen, rueckstand, verschoben },
     analyse_neuer: analyseNeuer,
@@ -1605,7 +1611,7 @@ async function aenderungenErmitteln(_modulOrdner, m) {
 async function aenderungenSchreiben(modulOrdner, m) {
   const a = await aenderungenErmitteln(modulOrdner, m);
   if (!a) return null;
-  const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von \u201EAktualisieren\u201C geschrieben. Claude liest diese Datei nur (Prompt 7.7)." };
+  const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von \u201EAktualisieren\u201C geschrieben. Claude liest diese Datei nur (Prompt 2.3, 7.6, 7.7)." };
   await atomarSchreiben(path4.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
   return a;
 }
@@ -1633,7 +1639,7 @@ async function planBasisSchreiben(moduleDir2, modulId) {
 }
 
 // shared/version.ts
-var VERSION = "2.7.0";
+var VERSION = "2.7.1";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1907,7 +1913,7 @@ data: ${stand}
           if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen";
           if (auftrag !== "vorbereiten" && mz) {
             await startBasisSichern(o, mz);
-            if (auftrag === "aktualisieren") await aenderungenSchreiben(o, mz);
+            if (aktiverPlan(mz)) await aenderungenSchreiben(o, mz);
           }
           const lauf = laufStarten({ root, modulId: path5.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || void 0 });
           return senden(res, 200, { ok: true, lauf });

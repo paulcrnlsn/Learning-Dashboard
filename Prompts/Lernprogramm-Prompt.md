@@ -96,13 +96,15 @@ passendes Modul, gilt dieses.
 - `abgeschlossen`: Datum, an dem der Nutzer den Kurs abgeschlossen hat. Solche Module werden nicht mehr
   geplant und bei Konflikten über Module hinweg ignoriert.
 
-### 2.3 `Lernprogramm/00_Status/aenderungen.json` (Dashboard, nur bei `Aktualisieren`)
+### 2.3 `Lernprogramm/00_Status/aenderungen.json` (Dashboard, bei `Aktualisieren` und erneutem `Planen`)
 
-Vom Dashboard beim Start von `Aktualisieren` geschrieben: was sich seit dem aktiven Plan (`plan.id`,
+Vom Dashboard beim Start von `Aktualisieren` und von `Planen` (wenn schon ein Plan existiert) geschrieben: was sich seit dem aktiven Plan (`plan.id`,
 `plan.version`) geändert hat.
 - `material.neu | geaendert | entfernt` – Pfade in `Material/` (geänderte per SHA-256 bestätigt).
 - `rahmen.details` – lesbare Liste der geänderten Einstellungen aus `planung.json` (z. B.
   „Lerntage: Di, Do → Mo, Do“, „Neuer Termin: Bonustest 2 (12.12.2026)“). Leer = Rahmen inhaltlich gleich.
+- `rahmen.texte` – geänderte Freitexte (`hinweise`, `hilfsmittel_detail`) ungekürzt mit `vorher` und
+  `jetzt`. Maßgeblich ist immer der vollständige Text in `planung.json`.
 - `einschaetzung[]` – Themen mit `vorher` → `jetzt`.
 - `fortschritt` – seit dem Plan `schwer`- und `uebersprungen`-Schlüssel, `rueckstand` (offene Aufgaben
   vergangener Einheiten), Anzahl `erledigt`, `verschoben`.
@@ -549,6 +551,16 @@ Alle Lernmaterialien entstehen in diesem Lauf in voller Qualität – jedes gena
 Nur auf ausdrücklichen Befehl `Planen` – etwa wenn sich der Rahmen grundlegend geändert hat oder der
 Nutzer einen frischen Plan will. Für alle anderen Updates gilt 7.7.
 
+**Neu planen heißt neu verteilen, nicht neu anfangen.** Der bisherige Plan ist Ausgangsmaterial:
+- Lesen: aktiver Plan (Einheiten, `ablauf`, Aufgabenauswahl, `strategie`, `anhang`, `meilensteine`),
+  frühere Fassungen in `99_Archiv/` bei Bedarf, `aenderungen.json` (2.3), `fortschritt.json`, `STATUS.md`.
+- Übernehmen, was weiterhin passt: bewährte Abläufe und Aufgabenzusammenstellungen von Einheiten,
+  Begründungen in `strategie`, Aufgabenkompass und Checklisten im `anhang`, Meilensteine. Die
+  Analyse, das Register, Kompendium, Anki und Kurzfassungen bleiben ohnehin bestehen (Punkt 3).
+- Neu entscheiden: Pensum, Verteilung auf Termine, Phasen und – wo es fachlich besser ist –
+  Reihenfolge und Tiefe. Unter **Änderungen** festhalten, was gegenüber dem bisherigen Plan
+  grundsätzlich anders ist und warum.
+
 1. Fortschritt auswerten:
    - offene Aufgaben vergangener Einheiten → in kommende Einheiten (P1 zuerst; P3 ggf. streichen –
      im CHANGELOG vermerken);
@@ -574,7 +586,8 @@ Nutzer einen frischen Plan will. Für alle anderen Updates gilt 7.7.
 Ziel: den bestehenden Plan **minimal-invasiv** auf den neuen Stand bringen. Alles, was von keiner
 Änderung betroffen ist, bleibt exakt so, wie es ist.
 
-1. **Änderungen lesen:** `00_Status/aenderungen.json` (2.3). Fehlt die Datei (Start aus dem Chat),
+1. **Änderungen lesen:** `00_Status/aenderungen.json` (2.3) und `planung.json` immer vollständig – die
+   Hinweise des Nutzers gelten auch dann, wenn sie sich nicht geändert haben. Fehlt `aenderungen.json` (Start aus dem Chat),
    dieselben Punkte selbst ermitteln: `Material/` gegen `inventar.json`, `planung.json` gegen den Plan,
    `fortschritt.json` seit `plan.erstellt`. `anlass: false` und nichts gefunden → Plan nicht anfassen,
    nur kurz melden („keine Änderungen seit Version N“) und enden.
@@ -601,7 +614,8 @@ Ziel: den bestehenden Plan **minimal-invasiv** auf den neuen Stand bringen. Alle
    | Neue Sperrzeit | Einheiten daraus auf benachbarte Lerntage schieben; nur wenn nötig P3 streichen. |
    | Neue Intensivphase | Mit Vorgezogenem aus späteren Wochen, Probeklausur/Generalprobe und Wiederholung füllen; spätere Wochen entsprechend entlasten. |
    | Neuer oder verschobener Termin (Bonustest, Abgabe, Klausur) | Gezielte Vorbereitungseinheit(en) davor, Kurzfassung (7.4), Wiederholung danach; übrige Einheiten nur verschieben, soweit nötig. |
-   | Hinweise, Hilfsmittel, Stil geändert | Gezielt die betroffenen Einheiten bzw. Abschnitte anpassen (z. B. Auswendig-Checkliste, Aufgabenmix). |
+   | Hinweise für Claude geändert (`rahmen.texte`) | Neue oder geänderte Anweisungen sind verbindlich (2.1): **alle** künftigen Einheiten daraufhin prüfen und die betroffenen anpassen (z. B. „Kapitel 7 ist nicht klausurrelevant“ → Einheiten dazu streichen, Zeit umverteilen; „Bonustest nur Rechenaufgaben“ → Vorbereitung umstellen). Entfallene Anweisungen: Anpassungen zurücknehmen, die nur ihretwegen im Plan stehen. In **Änderungen** jede neue Anweisung mit ihrer Wirkung nennen; Widerspruch zum Material einmal begründet benennen. |
+   | Hilfsmittel, Stil geändert | Gezielt die betroffenen Einheiten bzw. Abschnitte anpassen (z. B. Auswendig-Checkliste, Aufgabenmix). |
 
 4. **Unverändertes bleibt unverändert.** Einheiten ohne Bezug zu einer Änderung behalten ID, Datum,
    Titel, Ablauf und Aufgaben exakt (nicht umformulieren, nicht umsortieren). Vergangene Einheiten nie

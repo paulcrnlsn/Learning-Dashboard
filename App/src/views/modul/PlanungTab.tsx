@@ -200,11 +200,11 @@ function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritt
                 {!claude.verfuegbar ? (
                   claudeAktion("aktualisieren", x, "", hatThemen)
                 ) : neuBestaetigen ? (
-                  <Knopf klein variante="leise" disabled={laufend} onClick={() => (setNeuBestaetigen(false), onStart("planen"))} title="Plant alle Einheiten ab heute neu – auch die, an denen sich nichts geändert hat">
+                  <Knopf klein variante="leise" disabled={laufend} onClick={() => (setNeuBestaetigen(false), onStart("planen"))} title="Plant alle Einheiten ab heute neu. Der bisherige Plan, dein Fortschritt und die Änderungsliste dienen als Grundlage.">
                     Wirklich komplett neu planen?
                   </Knopf>
                 ) : (
-                  <Knopf klein variante="leise" disabled={laufend} onClick={() => setNeuBestaetigen(true)} title="Alle Einheiten ab heute neu planen statt nur Änderungen einarbeiten">
+                  <Knopf klein variante="leise" disabled={laufend} onClick={() => setNeuBestaetigen(true)} title="Alle Einheiten ab heute neu verteilen statt nur Änderungen einarbeiten – der bisherige Plan dient als Grundlage">
                     Komplett neu planen
                   </Knopf>
                 )}

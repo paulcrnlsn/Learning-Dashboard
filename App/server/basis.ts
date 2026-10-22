@@ -39,7 +39,7 @@ export async function aenderungenErmitteln(_modulOrdner: string, m: ModulZustand
 export async function aenderungenSchreiben(modulOrdner: string, m: ModulZustand): Promise<Aenderungen | null> {
   const a = await aenderungenErmitteln(modulOrdner, m);
   if (!a) return null;
-  const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von „Aktualisieren“ geschrieben. Claude liest diese Datei nur (Prompt 7.7)." };
+  const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von „Aktualisieren“ geschrieben. Claude liest diese Datei nur (Prompt 2.3, 7.6, 7.7)." };
   await atomarSchreiben(path.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
   return a;
 }

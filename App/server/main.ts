@@ -307,7 +307,8 @@ async function starten() {
           if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen"; // ohne Plan gibt es nichts zu aktualisieren
           if (auftrag !== "vorbereiten" && mz) {
             await startBasisSichern(o, mz);
-            if (auftrag === "aktualisieren") await aenderungenSchreiben(o, mz);
+            // Auch „Komplett neu planen“ bekommt die Änderungsliste – der bisherige Plan ist dort Ausgangsmaterial
+            if (aktiverPlan(mz)) await aenderungenSchreiben(o, mz);
           }
           const lauf = laufStarten({ root, modulId: path.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || undefined });
           return senden(res, 200, { ok: true, lauf });

@@ -329,7 +329,12 @@ export interface Aenderungen {
   /** true: exakter Vergleich mit dem gespeicherten Stand des letzten Laufs; false: über Zeitstempel geschätzt */
   basis_bekannt: boolean;
   material: { neu: string[]; geaendert: string[]; entfernt: string[] };
-  rahmen: { geaendert: boolean; details: string[] };
+  rahmen: {
+    geaendert: boolean;
+    details: string[];
+    /** Freitexte (Hinweise für Claude, Hilfsmittel-Details) ungekürzt, alt und neu */
+    texte?: { feld: "hinweise" | "hilfsmittel_detail"; vorher: string; jetzt: string }[];
+  };
   einschaetzung: { thema: string; titel?: string; vorher?: Stufe; jetzt: Stufe }[];
   fortschritt: { erledigt: number; schwer: string[]; uebersprungen: string[]; rueckstand: string[]; verschoben: number };
   analyse_neuer: boolean;

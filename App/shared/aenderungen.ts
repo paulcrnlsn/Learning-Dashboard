@@ -113,9 +113,15 @@ export function aenderungenBerechnen(m: ModulZustand, heute: string, jetzt = new
   // ---- Rahmen ----
   let rahmenDetails: string[] = [];
   let rahmenGeaendert = false;
+  const texte: NonNullable<Aenderungen["rahmen"]["texte"]> = [];
   if (basis?.planung && m.planung) {
     rahmenDetails = rahmenDiff(basis.planung, m.planung);
     rahmenGeaendert = rahmenDetails.length > 0;
+    for (const feld of ["hinweise", "hilfsmittel_detail"] as const) {
+      const vorher = (basis.planung[feld] ?? "").trim();
+      const jetztT = (m.planung[feld] ?? "").trim();
+      if (vorher !== jetztT) texte.push({ feld, vorher, jetzt: jetztT });
+    }
   } else if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) {
     rahmenGeaendert = true;
     rahmenDetails = ["Rahmen nach dem Plan gespeichert – frühere Werte unbekannt, bitte mit dem Plan abgleichen"];
@@ -178,7 +184,7 @@ export function aenderungenBerechnen(m: ModulZustand, heute: string, jetzt = new
     plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
     basis_bekannt: !!basis,
     material: { neu, geaendert, entfernt },
-    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails },
+    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails, ...(texte.length ? { texte } : {}) },
     einschaetzung,
     fortschritt: { erledigt, schwer, uebersprungen, rueckstand, verschoben },
     analyse_neuer: analyseNeuer,
