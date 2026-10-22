@@ -259,6 +259,11 @@ export function validatePlan(
     s.zeit(e, "uhrzeit", p);
     s.zahl(e, "dauer_min", p);
     if (e?.ablauf !== undefined && typeof e.ablauf !== "string") s.fehler(`${p}.ablauf`, "muss ein Markdown-String sein");
+    if (e?.aenderung !== undefined) {
+      const ae = e.aenderung;
+      if (!ae || typeof ae !== "object" || !Number.isInteger(ae.version) || typeof ae.grund !== "string") s.fehler(`${p}.aenderung`, 'erwartet {"version": <Zahl>, "grund": "<Satz>"}');
+      else if (pl.version !== undefined && ae.version > pl.version) s.warnung(`${p}.aenderung.version`, `${ae.version} ist größer als die Planversion ${pl.version}`);
+    }
     pruefeThemen(s.arr(e, "themen", p), `${p}.themen`);
     if (pl.zeitraum && isValidDate(e?.datum) && isValidDate(pl.zeitraum.start) && isValidDate(pl.zeitraum.ende)) {
       if (e.datum < pl.zeitraum.start || e.datum > pl.zeitraum.ende) s.warnung(`${p}.datum`, `${e.datum} liegt außerhalb des Planzeitraums`);

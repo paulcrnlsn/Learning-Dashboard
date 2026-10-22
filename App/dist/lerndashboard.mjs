@@ -1,10 +1,10 @@
 // Lerndashboard-Server – gebündelt, keine Abhängigkeiten. Quelle: App/server/
 
 // server/main.ts
-import fs4 from "node:fs";
-import fsp4 from "node:fs/promises";
+import fs5 from "node:fs";
+import fsp5 from "node:fs/promises";
 import http from "node:http";
-import path4 from "node:path";
+import path5 from "node:path";
 import { execFile as execFile2 } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -68,7 +68,7 @@ function aufgabeMitKey(info2) {
 }
 
 // server/scan.ts
-import fs from "node:fs";
+import fs2 from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -122,8 +122,8 @@ var DOK_TYPEN = [
 function isValidDate(s) {
   if (typeof s !== "string" || !DATE_RE.test(s)) return false;
   const [y, m, d] = s.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  const dt2 = new Date(Date.UTC(y, m - 1, d));
+  return dt2.getUTCFullYear() === y && dt2.getUTCMonth() === m - 1 && dt2.getUTCDate() === d;
 }
 var Sammler = class {
   constructor(datei) {
@@ -351,6 +351,11 @@ function validatePlan(pl, datei, ctx = {}) {
     s.zeit(e, "uhrzeit", p);
     s.zahl(e, "dauer_min", p);
     if (e?.ablauf !== void 0 && typeof e.ablauf !== "string") s.fehler(`${p}.ablauf`, "muss ein Markdown-String sein");
+    if (e?.aenderung !== void 0) {
+      const ae = e.aenderung;
+      if (!ae || typeof ae !== "object" || !Number.isInteger(ae.version) || typeof ae.grund !== "string") s.fehler(`${p}.aenderung`, 'erwartet {"version": <Zahl>, "grund": "<Satz>"}');
+      else if (pl.version !== void 0 && ae.version > pl.version) s.warnung(`${p}.aenderung.version`, `${ae.version} ist gr\xF6\xDFer als die Planversion ${pl.version}`);
+    }
     pruefeThemen(s.arr(e, "themen", p), `${p}.themen`);
     if (pl.zeitraum && isValidDate(e?.datum) && isValidDate(pl.zeitraum.start) && isValidDate(pl.zeitraum.ende)) {
       if (e.datum < pl.zeitraum.start || e.datum > pl.zeitraum.ende) s.warnung(`${p}.datum`, `${e.datum} liegt au\xDFerhalb des Planzeitraums`);
@@ -581,6 +586,26 @@ function hash(s) {
   return (h >>> 0).toString(36);
 }
 
+// server/hash.ts
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+var cache = /* @__PURE__ */ new Map();
+async function sha256(datei, groesse, mtime) {
+  const k = `${datei}|${groesse}|${mtime}`;
+  const c = cache.get(k);
+  if (c) return c;
+  try {
+    const h = createHash("sha256");
+    await new Promise((ok, nein) => fs.createReadStream(datei).on("data", (d) => h.update(d)).on("end", ok).on("error", nein));
+    const x = h.digest("hex");
+    if (cache.size > 2e4) cache.clear();
+    cache.set(k, x);
+    return x;
+  } catch {
+    return void 0;
+  }
+}
+
 // server/scan.ts
 var PFADE = {
   modul: "Lernprogramm/00_Status/modul.json",
@@ -590,6 +615,9 @@ var PFADE = {
   inventar: "Lernprogramm/01_Inventar/inventar.json",
   laeufe: "Lernprogramm/00_Status/laeufe",
   links: "Lernprogramm/00_Status/links.json",
+  planBasis: "Lernprogramm/00_Status/laeufe/plan_basis.json",
+  startBasis: "Lernprogramm/00_Status/laeufe/start_basis.json",
+  aenderungen: "Lernprogramm/00_Status/aenderungen.json",
   anki: "Lernprogramm/05_Anki/deck.txt",
   material: "Material",
   einstellungen: "einstellungen.json"
@@ -651,7 +679,7 @@ function flach(eintraege, out = []) {
 async function scanModul(moduleDir2, id) {
   const ordner = path.join(moduleDir2, id);
   const probleme = [];
-  const existiert = (p) => fs.existsSync(path.join(ordner, p));
+  const existiert = (p) => fs2.existsSync(path.join(ordner, p));
   let modul = null;
   const mj = await leseJson(path.join(ordner, PFADE.modul));
   if (mj.fehler) probleme.push({ datei: PFADE.modul, meldung: mj.fehler, schwere: "fehler" });
@@ -693,7 +721,9 @@ async function scanModul(moduleDir2, id) {
   const pj2 = await leseJson(path.join(ordner, PFADE.planung));
   if (pj2.fehler) probleme.push({ datei: PFADE.planung, meldung: pj2.fehler, schwere: "fehler" });
   else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
-  const materialPfade = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 })).map((e) => e.pfad);
+  const materialFlach = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 }));
+  const materialPfade = materialFlach.map((e) => e.pfad);
+  const materialInfo = materialFlach.map((e) => ({ pfad: e.pfad, groesse: e.groesse ?? 0, geaendert: Math.round(e.geaendert ?? 0) }));
   const materialDateien = materialPfade.length;
   let inventar = null;
   const ij = await leseJson(path.join(ordner, PFADE.inventar));
@@ -708,6 +738,16 @@ async function scanModul(moduleDir2, id) {
     for (const p of materialPfade)
       if (!bekannt.has(p)) probleme.push({ datei: PFADE.inventar, meldung: `Datei fehlt im Inventar (noch nicht eingelesen): ${p}`, schwere: "warnung" });
   }
+  const bj = await leseJson(path.join(ordner, PFADE.planBasis));
+  const bd = bj.daten;
+  const planBasis = bd && bd.schema === "lerndashboard/planbasis@1" && bd.plan && bd.material ? bd : null;
+  const materialGleich = [];
+  if (planBasis)
+    for (const d of materialInfo) {
+      const b = planBasis.material[d.pfad];
+      if (!b?.sha256 || b.groesse === d.groesse && Math.abs(b.geaendert - d.geaendert) <= 1500) continue;
+      if (await sha256(path.join(ordner, d.pfad), d.groesse, d.geaendert) === b.sha256) materialGleich.push(d.pfad);
+    }
   const lj = await leseJson(path.join(ordner, PFADE.links));
   if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
   const links = normalizeLinks(lj.daten);
@@ -723,7 +763,7 @@ async function scanModul(moduleDir2, id) {
   } catch {
   }
   const lp = path.join(ordner, "Lernprogramm");
-  const hatLernprogramm = fs.existsSync(lp);
+  const hatLernprogramm = fs2.existsSync(lp);
   const dokumenteGefunden = hatLernprogramm ? flach(
     await walk(lp, ordner, {
       ausschluss: DOK_AUSSCHLUSS,
@@ -742,6 +782,9 @@ async function scanModul(moduleDir2, id) {
     materialPfade,
     inventar,
     links,
+    materialInfo,
+    materialGleich,
+    planBasis,
     hatLernprogramm,
     probleme
   };
@@ -762,7 +805,7 @@ async function dateibaum(ordner) {
 }
 
 // server/schreiben.ts
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import fsp2 from "node:fs/promises";
 import path2 from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -858,7 +901,7 @@ async function fortschrittAendern(modulOrdner, ops) {
     try {
       f = normalizeFortschritt(JSON.parse(await fsp2.readFile(datei, "utf8")));
     } catch (e) {
-      if (e.code !== "ENOENT" && fs2.existsSync(datei)) {
+      if (e.code !== "ENOENT" && fs3.existsSync(datei)) {
         await fsp2.copyFile(datei, `${datei}.defekt-${Date.now()}`);
       }
       f = normalizeFortschritt(null);
@@ -906,7 +949,7 @@ async function ankiReparieren(modulOrdner, modulId) {
       const archiv = path2.join(modulOrdner, "Lernprogramm", "99_Archiv");
       await fsp2.mkdir(archiv, { recursive: true });
       let ziel = path2.join(archiv, `deck_${heute()}.txt`);
-      for (let n = 2; fs2.existsSync(ziel); n++) ziel = path2.join(archiv, `deck_${heute()}_${n}.txt`);
+      for (let n = 2; fs3.existsSync(ziel); n++) ziel = path2.join(archiv, `deck_${heute()}_${n}.txt`);
       await fsp2.copyFile(datei, ziel);
       await atomarSchreiben(datei, e.text);
     }
@@ -926,7 +969,7 @@ async function modulAnlegen(moduleDir2, nameRoh) {
   const name = nameRoh.trim().replace(/\s+/g, " ");
   if (!/^[\p{L}\p{N}][\p{L}\p{N} ._()&+-]{0,60}$/u.test(name)) throw new Error("Ung\xFCltiger Name (Buchstaben, Ziffern, Leerzeichen, - _ . erlaubt)");
   const ordner = path2.join(moduleDir2, name);
-  if (fs2.existsSync(ordner)) return name;
+  if (fs3.existsSync(ordner)) return name;
   await fsp2.mkdir(path2.join(ordner, PFADE.material), { recursive: true });
   await fsp2.mkdir(path2.join(ordner, "Lernprogramm", "00_Status"), { recursive: true });
   return name;
@@ -941,16 +984,16 @@ async function dateiHochladen(modulOrdner, rel, req) {
   const laenge = Number(req.headers["content-length"] ?? 0);
   if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu gro\xDF (max. 1 GB)"), { status: 413 });
   await fsp2.mkdir(path2.dirname(ziel), { recursive: true });
-  if (fs2.existsSync(ziel)) {
+  if (fs3.existsSync(ziel)) {
     const ext = path2.extname(ziel);
     const stamm = ziel.slice(0, ziel.length - ext.length);
     let n = 2;
-    while (fs2.existsSync(`${stamm} (${n})${ext}`)) n++;
+    while (fs3.existsSync(`${stamm} (${n})${ext}`)) n++;
     ziel = `${stamm} (${n})${ext}`;
   }
   const tmp = path2.join(path2.dirname(ziel), `.${path2.basename(ziel)}.${Date.now()}.upload.tmp`);
   try {
-    await pipeline(req, fs2.createWriteStream(tmp));
+    await pipeline(req, fs3.createWriteStream(tmp));
     await fsp2.rename(tmp, ziel);
   } catch (e) {
     await fsp2.rm(tmp, { force: true });
@@ -963,7 +1006,7 @@ async function dateiHochladen(modulOrdner, rel, req) {
 import os2 from "node:os";
 
 // server/claude.ts
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import fsp3 from "node:fs/promises";
 import os from "node:os";
 import path3 from "node:path";
@@ -991,7 +1034,7 @@ async function claudeSuchen() {
   const kandidaten = [process.env.LERNDASHBOARD_CLAUDE, ...suchPfad().split(":").map((d) => path3.join(d, "claude"))].filter(Boolean);
   for (const k of kandidaten) {
     try {
-      await fsp3.access(k, fs3.constants.X_OK);
+      await fsp3.access(k, fs4.constants.X_OK);
     } catch {
       continue;
     }
@@ -1082,6 +1125,10 @@ var melde = () => {
 };
 var setMelder = (f) => melde = f;
 var alleLaeufe = () => [...laeufe.values()];
+var nachErfolg = () => {
+};
+var setNachErfolg = (f) => nachErfolg = f;
+var BEFEHL_WORT = { vorbereiten: "Vorbereiten", planen: "Planen", aktualisieren: "Aktualisieren" };
 var MAX_VERSUCHE = 6;
 var FORTSETZEN_PROMPT = (befehl2) => `Fortsetzung: Der Auftrag \u201E${befehl2}\u201C wurde unterbrochen (Nutzungslimit oder Fehler).
 Setze ihn genau dort fort, wo er stand. Pr\xFCfe zuerst, was bereits vorliegt (Lernprogramm/.tmp/,
@@ -1091,9 +1138,9 @@ neu starten \u2013 im Vordergrund.`;
 var zustandsDatei = (modulOrdner) => path3.join(modulOrdner, PFADE.laeufe, "lauf.json");
 function speichere(l, modulOrdner) {
   try {
-    fs3.mkdirSync(path3.dirname(zustandsDatei(modulOrdner)), { recursive: true });
+    fs4.mkdirSync(path3.dirname(zustandsDatei(modulOrdner)), { recursive: true });
     const { ereignisse, ...rest } = l;
-    fs3.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+    fs4.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
   } catch {
   }
 }
@@ -1132,7 +1179,7 @@ function planeFortsetzung(l) {
 function laeufeLaden(root2, moduleDir2, modell) {
   let ids = [];
   try {
-    ids = fs3.readdirSync(moduleDir2).filter((d) => !d.startsWith("."));
+    ids = fs4.readdirSync(moduleDir2).filter((d) => !d.startsWith("."));
   } catch {
     return;
   }
@@ -1140,7 +1187,7 @@ function laeufeLaden(root2, moduleDir2, modell) {
     const ordner = path3.join(moduleDir2, id);
     kontexte.set(id, { root: root2, modulOrdner: ordner, modell });
     try {
-      const l = JSON.parse(fs3.readFileSync(zustandsDatei(ordner), "utf8"));
+      const l = JSON.parse(fs4.readFileSync(zustandsDatei(ordner), "utf8"));
       if (l.status === "laeuft") l.status = "fehler";
       l.ereignisse = l.ereignisse ?? [];
       laeufe.set(id, l);
@@ -1182,7 +1229,7 @@ function laufStarten(opts) {
   if (alt?.status === "laeuft") throw Object.assign(new Error("F\xFCr dieses Modul l\xE4uft bereits ein Auftrag"), { status: 409 });
   clearTimeout(timer.get(opts.modulId));
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
-  const befehl2 = `${opts.auftrag === "vorbereiten" ? "Vorbereiten" : "Planen"} Module/${opts.modulId}`;
+  const befehl2 = `${BEFEHL_WORT[opts.auftrag]} Module/${opts.modulId}`;
   const f = opts.fortsetzen;
   const args2 = [
     "-p",
@@ -1216,9 +1263,9 @@ function laufStarten(opts) {
   laeufe.set(opts.modulId, lauf);
   speichere(lauf, opts.modulOrdner);
   const logDir = path3.join(opts.modulOrdner, PFADE.laeufe);
-  fs3.mkdirSync(logDir, { recursive: true });
+  fs4.mkdirSync(logDir, { recursive: true });
   const stempel = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 16);
-  const log = fs3.createWriteStream(path3.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
+  const log = fs4.createWriteStream(path3.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
   const kind = spawn(info.pfad, args2, {
     cwd: opts.root,
     env: { ...process.env, PATH: suchPfad() },
@@ -1314,6 +1361,13 @@ function laufStarten(opts) {
       lauf.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
       if (lauf.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
       ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
+      if (lauf.status === "fertig") {
+        try {
+          nachErfolg(opts.modulId, opts.auftrag);
+        } catch (e) {
+          console.error(e);
+        }
+      }
     }
     speichere(lauf, opts.modulOrdner);
     planeFortsetzung(lauf);
@@ -1377,12 +1431,213 @@ function alleAbbrechen() {
   }
 }
 
+// server/basis.ts
+import fsp4 from "node:fs/promises";
+import path4 from "node:path";
+
+// shared/aenderungen.ts
+function aktiverPlan(m) {
+  return m.plaene.filter((p) => !p.archiviert).sort((a, b) => (b.erstellt ?? "").localeCompare(a.erstellt ?? ""))[0];
+}
+function gueltigeBasis(m, plan) {
+  const b = m.planBasis;
+  if (!b || b.plan.id !== plan.id) return null;
+  if ((b.plan.erstellt ?? "") !== (plan.erstellt ?? "") || (b.plan.version ?? 0) !== (plan.version ?? 0)) return null;
+  return b;
+}
+var STUFE_TEXT = { nie: "nie gesehen", unsicher: "unsicher", mit_anleitung: "mit Anleitung", sicher: "sicher" };
+var TAGE = { mo: "Mo", di: "Di", mi: "Mi", do: "Do", fr: "Fr", sa: "Sa", so: "So" };
+var dt = (d) => d ? d.split("-").reverse().join(".") : "\u2013";
+var kurz2 = (s, n = 120) => s.length > n ? s.slice(0, n - 1) + "\u2026" : s;
+function rahmenDiff(alt, neu) {
+  const out = [];
+  const tAlt = new Map(alt.termine.map((t) => [t.id, t]));
+  const tNeu = new Map(neu.termine.map((t) => [t.id, t]));
+  const tName = (t) => `${t.titel || t.typ} (${dt(t.datum)})`;
+  for (const t of neu.termine) {
+    const a = tAlt.get(t.id);
+    if (!a) out.push(`Neuer Termin: ${tName(t)}`);
+    else if (a.datum !== t.datum) out.push(`Termin verschoben: ${t.titel || t.typ} ${dt(a.datum)} \u2192 ${dt(t.datum)}`);
+    else if (a.titel !== t.titel || a.typ !== t.typ || (a.uhrzeit ?? "") !== (t.uhrzeit ?? "")) out.push(`Termin ge\xE4ndert: ${tName(t)}`);
+  }
+  for (const t of alt.termine) if (!tNeu.has(t.id)) out.push(`Termin entfernt: ${tName(t)}`);
+  if ((alt.lernstart ?? "") !== (neu.lernstart ?? "")) out.push(`Lernstart: ${dt(alt.lernstart)} \u2192 ${dt(neu.lernstart)}`);
+  if ((alt.lernende ?? "") !== (neu.lernende ?? "")) out.push(`Lernende: ${dt(alt.lernende)} \u2192 ${dt(neu.lernende)}`);
+  const tage = (p) => (p.pensum.lerntage ?? []).map((t) => TAGE[t] ?? t).join(", ") || "frei";
+  if (tage(alt) !== tage(neu)) out.push(`Lerntage: ${tage(alt)} \u2192 ${tage(neu)}`);
+  if (alt.pensum.max_termine_pro_woche !== neu.pensum.max_termine_pro_woche) out.push(`Termine pro Woche: ${alt.pensum.max_termine_pro_woche} \u2192 ${neu.pensum.max_termine_pro_woche}`);
+  if (alt.pensum.min_dauer_min !== neu.pensum.min_dauer_min || alt.pensum.max_dauer_min !== neu.pensum.max_dauer_min)
+    out.push(`Dauer pro Termin: ${alt.pensum.min_dauer_min}\u2013${alt.pensum.max_dauer_min} min \u2192 ${neu.pensum.min_dauer_min}\u2013${neu.pensum.max_dauer_min} min`);
+  if ((alt.pensum.tageszeit ?? "egal") !== (neu.pensum.tageszeit ?? "egal")) out.push(`Tageszeit: ${alt.pensum.tageszeit ?? "egal"} \u2192 ${neu.pensum.tageszeit ?? "egal"}`);
+  const zr = (art, a, n, extra) => {
+    const am = new Map(a.map((z) => [z.id, z]));
+    const nm = new Map(n.map((z) => [z.id, z]));
+    const txt = (z) => `${z.grund ? z.grund + " " : ""}${dt(z.von)}\u2013${dt(z.bis)}${extra ? extra(z) : ""}`;
+    for (const z of n) {
+      const x = am.get(z.id);
+      if (!x) out.push(`Neue ${art}: ${txt(z)}`);
+      else if (x.von !== z.von || x.bis !== z.bis || extra && extra(x) !== extra(z)) out.push(`${art} ge\xE4ndert: ${txt(x)} \u2192 ${txt(z)}`);
+    }
+    for (const z of a) if (!nm.has(z.id)) out.push(`${art} entfernt: ${txt(z)}`);
+  };
+  zr("Sperrzeit", alt.sperrzeiten, neu.sperrzeiten);
+  zr("Intensivphase", alt.intensivphasen, neu.intensivphasen, (z) => z.stunden_pro_tag || z.tage_pro_woche ? ` (${z.stunden_pro_tag ?? "?"} h/Tag, ${z.tage_pro_woche ?? "?"} Tage/Woche)` : "");
+  const feld = (name, a, n) => (a ?? "") !== (n ?? "") && out.push(`${name}: ${a || "\u2013"} \u2192 ${n || "\u2013"}`);
+  feld("Hilfsmittel", alt.hilfsmittel, neu.hilfsmittel);
+  if ((alt.hilfsmittel_detail ?? "") !== (neu.hilfsmittel_detail ?? "")) out.push(`Hilfsmittel-Details: ${kurz2(neu.hilfsmittel_detail || "\u2013")}`);
+  feld("Vorlesung", alt.vorlesung, neu.vorlesung);
+  feld("Aufgabenstil", alt.aufgabenstil, neu.aufgabenstil);
+  feld("Probeklausur", alt.probeklausur, neu.probeklausur);
+  if ((alt.hinweise ?? "").trim() !== (neu.hinweise ?? "").trim()) out.push(`Hinweise ge\xE4ndert: \u201E${kurz2((neu.hinweise ?? "").trim() || "\u2013", 200)}\u201C`);
+  return out;
+}
+function aenderungenBerechnen(m, heute2, jetzt2 = (/* @__PURE__ */ new Date()).toISOString()) {
+  const plan = aktiverPlan(m);
+  if (!plan) return null;
+  const basis = gueltigeBasis(m, plan);
+  const seitIso = basis?.zeit ?? plan.erstellt ?? "";
+  const seitMs = seitIso ? Date.parse(seitIso) : 0;
+  const seitTag = seitIso.slice(0, 10);
+  const neu = [];
+  const geaendert = [];
+  const entfernt = [];
+  if (basis) {
+    const jetztSet = /* @__PURE__ */ new Set();
+    const gleich = new Set(m.materialGleich ?? []);
+    for (const d of m.materialInfo) {
+      jetztSet.add(d.pfad);
+      const b = basis.material[d.pfad];
+      if (!b) neu.push(d.pfad);
+      else if ((b.groesse !== d.groesse || Math.abs(b.geaendert - d.geaendert) > 1500) && !gleich.has(d.pfad)) geaendert.push(d.pfad);
+    }
+    for (const p of Object.keys(basis.material)) if (!jetztSet.has(p)) entfernt.push(p);
+  } else {
+    const inv = m.inventar ? new Set(m.inventar.dateien.map((d) => d.pfad)) : null;
+    for (const d of m.materialInfo) {
+      if (inv && !inv.has(d.pfad)) neu.push(d.pfad);
+      else if (seitMs && d.geaendert > seitMs) (inv ? geaendert : neu).push(d.pfad);
+    }
+    if (inv) {
+      const da = new Set(m.materialPfade);
+      for (const p of inv) if (!da.has(p)) entfernt.push(p);
+    }
+  }
+  let rahmenDetails = [];
+  let rahmenGeaendert = false;
+  if (basis?.planung && m.planung) {
+    rahmenDetails = rahmenDiff(basis.planung, m.planung);
+    rahmenGeaendert = rahmenDetails.length > 0;
+  } else if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) {
+    rahmenGeaendert = true;
+    rahmenDetails = ["Rahmen nach dem Plan gespeichert \u2013 fr\xFChere Werte unbekannt, bitte mit dem Plan abgleichen"];
+  }
+  const titel = new Map((m.modul?.themen ?? []).map((t) => [t.id, t.titel]));
+  const einschaetzung = [];
+  for (const [id, verlauf] of Object.entries(m.fortschritt.themen)) {
+    const jetztE = verlauf.at(-1);
+    if (!jetztE) continue;
+    let vorher;
+    if (basis) vorher = basis.themen[id];
+    else {
+      const grenze = plan.basis?.einschaetzung ?? seitTag;
+      if (!(jetztE.am > grenze)) continue;
+      vorher = [...verlauf].reverse().find((e) => e.am <= grenze)?.stufe;
+    }
+    if (vorher !== jetztE.stufe) einschaetzung.push({ thema: id, titel: titel.get(id), vorher, jetzt: jetztE.stufe });
+  }
+  einschaetzung.sort((a, b) => a.thema.localeCompare(b.thema));
+  let erledigt = 0;
+  const schwer = [];
+  const uebersprungen = [];
+  for (const [k, a] of Object.entries(m.fortschritt.aufgaben)) {
+    if (seitMs && Date.parse(a.am) <= seitMs) continue;
+    if (a.status === "erledigt") erledigt++;
+    else if (a.status === "schwer") schwer.push(k);
+    else if (a.status === "uebersprungen") uebersprungen.push(k);
+  }
+  const rueckstand = [];
+  for (const i of alleEinheiten([m])) {
+    if (i.plan.id !== plan.id || i.datum >= heute2) continue;
+    for (const k of i.keys) if (!m.fortschritt.aufgaben[k]) rueckstand.push(k);
+  }
+  const verschoben = Object.values(m.fortschritt.verschiebungen).filter((v) => !seitMs || Date.parse(v.am) > seitMs).length;
+  const analyseNeuer = !!(m.modul?.analyse?.stand && seitTag && m.modul.analyse.stand > seitTag);
+  const z = [];
+  const anz = (n, eins, viele) => `${n} ${n === 1 ? eins : viele}`;
+  if (neu.length) z.push(`${anz(neu.length, "neue Datei", "neue Dateien")} im Material`);
+  if (geaendert.length) z.push(`${anz(geaendert.length, "ge\xE4nderte Datei", "ge\xE4nderte Dateien")}`);
+  if (entfernt.length) z.push(`${anz(entfernt.length, "Datei", "Dateien")} entfernt`);
+  if (analyseNeuer && !neu.length && !geaendert.length) z.push("Analyse wurde nach dem Plan erg\xE4nzt");
+  z.push(...rahmenDetails.slice(0, 4));
+  if (rahmenDetails.length > 4) z.push(`\u2026 und ${rahmenDetails.length - 4} weitere \xC4nderungen am Rahmen`);
+  for (const e of einschaetzung.slice(0, 4)) z.push(`Einsch\xE4tzung ${e.thema}${e.titel ? " " + e.titel : ""}: ${e.vorher ? STUFE_TEXT[e.vorher] : "offen"} \u2192 ${STUFE_TEXT[e.jetzt]}`);
+  if (einschaetzung.length > 4) z.push(`\u2026 und ${einschaetzung.length - 4} weitere Einsch\xE4tzungen`);
+  if (schwer.length) z.push(`${anz(schwer.length, "Aufgabe", "Aufgaben")} als schwer markiert`);
+  if (uebersprungen.length) z.push(`${anz(uebersprungen.length, "Aufgabe", "Aufgaben")} \xFCbersprungen`);
+  if (rueckstand.length) z.push(`${anz(rueckstand.length, "offene Aufgabe", "offene Aufgaben")} aus vergangenen Einheiten`);
+  const anlass = !!(neu.length || geaendert.length || entfernt.length || rahmenGeaendert || einschaetzung.length || schwer.length || uebersprungen.length || rueckstand.length || analyseNeuer);
+  return {
+    schema: "lerndashboard/aenderungen@1",
+    erstellt: jetzt2,
+    plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
+    basis_bekannt: !!basis,
+    material: { neu, geaendert, entfernt },
+    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails },
+    einschaetzung,
+    fortschritt: { erledigt, schwer, uebersprungen, rueckstand, verschoben },
+    analyse_neuer: analyseNeuer,
+    anlass,
+    zusammenfassung: z
+  };
+}
+
+// server/basis.ts
+var themenStand = (m) => Object.fromEntries(
+  Object.entries(m.fortschritt.themen).map(([id, v]) => [id, v.at(-1)?.stufe]).filter(([, s]) => s)
+);
+async function startBasisSichern(modulOrdner, m) {
+  const b = { zeit: jetzt(), planung: m.planung, themen: themenStand(m) };
+  await atomarSchreiben(path4.join(modulOrdner, PFADE.startBasis), JSON.stringify(b, null, 2) + "\n");
+}
+async function aenderungenErmitteln(_modulOrdner, m) {
+  return aenderungenBerechnen(m, heute(), jetzt());
+}
+async function aenderungenSchreiben(modulOrdner, m) {
+  const a = await aenderungenErmitteln(modulOrdner, m);
+  if (!a) return null;
+  const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von \u201EAktualisieren\u201C geschrieben. Claude liest diese Datei nur (Prompt 7.7)." };
+  await atomarSchreiben(path4.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
+  return a;
+}
+async function planBasisSchreiben(moduleDir2, modulId) {
+  const ordner = path4.join(moduleDir2, modulId);
+  let start = null;
+  try {
+    start = JSON.parse(await fsp4.readFile(path4.join(ordner, PFADE.startBasis), "utf8"));
+  } catch {
+  }
+  const m = await scanModul(moduleDir2, modulId);
+  const plan = aktiverPlan(m);
+  if (!plan) return;
+  const material = {};
+  for (const d of m.materialInfo) material[d.pfad] = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path4.join(ordner, d.pfad), d.groesse, d.geaendert) };
+  const b = {
+    schema: "lerndashboard/planbasis@1",
+    zeit: start?.zeit ?? plan.erstellt ?? jetzt(),
+    plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
+    planung: start ? start.planung : m.planung,
+    themen: start?.themen ?? themenStand(m),
+    material
+  };
+  await atomarSchreiben(path4.join(ordner, PFADE.planBasis), JSON.stringify(b, null, 1) + "\n");
+}
+
 // shared/version.ts
-var VERSION = "2.6.0";
+var VERSION = "2.7.0";
 
 // server/main.ts
-var hier = path4.dirname(fileURLToPath(import.meta.url));
-var appDir = path4.resolve(hier, "..");
+var hier = path5.dirname(fileURLToPath(import.meta.url));
+var appDir = path5.resolve(hier, "..");
 function argWert(args2, name) {
   const i = args2.indexOf(name);
   if (i !== -1 && args2[i + 1]) return args2[i + 1];
@@ -1391,8 +1646,8 @@ function argWert(args2, name) {
 }
 var args = process.argv.slice(2);
 var befehl = args[0] && (!args[0].startsWith("-") || ["--version", "--help"].includes(args[0])) ? args[0] : "serve";
-var root = path4.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path4.resolve(appDir, ".."));
-var moduleDir = path4.join(root, "Module");
+var root = path5.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path5.resolve(appDir, ".."));
+var moduleDir = path5.join(root, "Module");
 if (befehl === "validate") await validieren(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "anki") await ankiBefehl(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "serve") await starten();
@@ -1413,8 +1668,8 @@ function hilfe() {
   Standard-Wurzel: Ordner \xFCber App/ (enth\xE4lt Module/).`);
 }
 async function ankiBefehl(ziele) {
-  const ids = (ziele.length ? ziele.map((t) => t.replace(/\/$/, "").split("/").pop()) : fs4.readdirSync(moduleDir)).filter(
-    (id) => fs4.existsSync(path4.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt"))
+  const ids = (ziele.length ? ziele.map((t) => t.replace(/\/$/, "").split("/").pop()) : fs5.readdirSync(moduleDir)).filter(
+    (id) => fs5.existsSync(path5.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt"))
   );
   if (!ids.length) {
     console.error("Kein Anki-Deck gefunden (Lernprogramm/05_Anki/deck.txt).");
@@ -1422,7 +1677,7 @@ async function ankiBefehl(ziele) {
   }
   let fehler = 0;
   for (const id of ids) {
-    const r = await ankiReparieren(path4.join(moduleDir, id), id);
+    const r = await ankiReparieren(path5.join(moduleDir, id), id);
     fehler += r.doppelt.length;
     console.log(`${r.doppelt.length ? "\u2717" : "\u2713"} ${id}: ${r.karten} Karten, ${r.geaendert ? `angepasst (${r.ohnePraefix} IDs mit Pr\xE4fix versehen, Stapel ${ankiStapel(id)}), alte Fassung in 99_Archiv` : "schon in Ordnung"}`);
     if (r.doppelt.length) console.log(`   FEHLER doppelte Karten-IDs: ${r.doppelt.join(", ")}`);
@@ -1433,7 +1688,7 @@ async function validieren(ziele) {
   const z = await scanAlles(root, moduleDir);
   let module = z.module;
   if (ziele.length) {
-    module = z.module.filter((m) => ziele.some((t) => path4.resolve(t) === m.ordner || t.replace(/\/$/, "").split("/").pop() === m.id));
+    module = z.module.filter((m) => ziele.some((t) => path5.resolve(t) === m.ordner || t.replace(/\/$/, "").split("/").pop() === m.id));
     if (!module.length) {
       console.error(`Kein passendes Modul unter ${moduleDir} gefunden (${ziele.join(", ")}).`);
       process.exit(2);
@@ -1456,7 +1711,7 @@ ${fehler} Fehler.` : "\nAlles g\xFCltig.");
 async function starten() {
   const port = Number(argWert(args, "--port") ?? process.env.PORT ?? 4747);
   const host = "127.0.0.1";
-  const clientDir = path4.join(appDir, "dist", "client");
+  const clientDir = path5.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;
   await claudeSuchen();
   const scan = async () => ({ ...await scanAlles(root, moduleDir), claude: claudeInfo(), laeufe: [] });
@@ -1478,6 +1733,10 @@ data: ${daten}
     }, 250);
   });
   laeufeLaden(root, moduleDir, zustand.einstellungen.claude.modell || void 0);
+  setNachErfolg((modulId, auftrag) => {
+    if (auftrag === "vorbereiten") return;
+    planBasisSchreiben(moduleDir, modulId).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
+  });
   process.on("SIGINT", () => (alleAbbrechen(), process.exit(0)));
   process.on("SIGTERM", () => (alleAbbrechen(), process.exit(0)));
   let timer2 = null;
@@ -1494,9 +1753,9 @@ data: ${daten}
     }, 180);
   };
   try {
-    fs4.watch(moduleDir, { recursive: true }, (_ev, datei) => {
+    fs5.watch(moduleDir, { recursive: true }, (_ev, datei) => {
       const d = String(datei ?? "");
-      if (/(^|\/)\.[^/]*\.tmp$/.test(d) || d.endsWith(".DS_Store") || d.includes("/00_Status/laeufe")) return;
+      if (/(^|\/)\.[^/]*\.tmp$/.test(d) || d.endsWith(".DS_Store") || d.includes("/00_Status/laeufe") && !d.endsWith("plan_basis.json")) return;
       neuScannen();
     });
   } catch (e) {
@@ -1504,7 +1763,7 @@ data: ${daten}
     setInterval(neuScannen, 3e3);
   }
   try {
-    fs4.watch(root, (_ev, datei) => String(datei ?? "") === "einstellungen.json" && neuScannen());
+    fs5.watch(root, (_ev, datei) => String(datei ?? "") === "einstellungen.json" && neuScannen());
   } catch {
   }
   setInterval(() => {
@@ -1514,14 +1773,14 @@ data: ${daten}
   }, 25e3);
   const modulOrdner = (id) => {
     if (typeof id !== "string" || !id || id.includes("/") || id.includes("\\") || id.startsWith(".")) throw httpFehler(400, "ung\xFCltiges Modul");
-    const o = path4.join(moduleDir, id);
-    if (!fs4.existsSync(o)) throw httpFehler(404, "Modul nicht gefunden");
+    const o = path5.join(moduleDir, id);
+    if (!fs5.existsSync(o)) throw httpFehler(404, "Modul nicht gefunden");
     return o;
   };
   const sichererPfad = (basis, rel) => {
     if (typeof rel !== "string" || !rel) throw httpFehler(400, "Pfad fehlt");
-    const abs = path4.resolve(basis, rel);
-    if (abs !== basis && !abs.startsWith(basis + path4.sep)) throw httpFehler(403, "Pfad au\xDFerhalb des Modulordners");
+    const abs = path5.resolve(basis, rel);
+    if (abs !== basis && !abs.startsWith(basis + path5.sep)) throw httpFehler(403, "Pfad au\xDFerhalb des Modulordners");
     return abs;
   };
   const server = http.createServer(async (req, res) => {
@@ -1561,8 +1820,8 @@ data: ${stand}
       }
       if (p === "/api/anki" && req.method === "GET") {
         const o = modulOrdner(u.searchParams.get("modul"));
-        const id = path4.basename(o);
-        const roh = await fsp4.readFile(path4.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+        const id = path5.basename(o);
+        const roh = await fsp5.readFile(path5.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
           throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
         });
         const name = `${id}-Anki.txt`;
@@ -1572,6 +1831,11 @@ data: ${stand}
           "Cache-Control": "no-store"
         });
         return res.end(ankiNormalisieren(roh, id).text);
+      }
+      if (p === "/api/aenderungen" && req.method === "GET") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        const mz = zustand.module.find((x) => x.ordner === o);
+        return senden(res, 200, mz ? await aenderungenErmitteln(o, mz) : null);
       }
       if (p === "/api/hochladen" && req.method === "PUT") {
         const o = modulOrdner(u.searchParams.get("modul"));
@@ -1611,15 +1875,15 @@ data: ${stand}
         }
         if (p === "/api/anki-oeffnen") {
           const o = modulOrdner(body.modul);
-          const id = path4.basename(o);
+          const id = path5.basename(o);
           if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
-          const roh = await fsp4.readFile(path4.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+          const roh = await fsp5.readFile(path5.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
             throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
           });
-          const dir = path4.join(os2.tmpdir(), "Lerndashboard-Anki");
-          await fsp4.mkdir(dir, { recursive: true });
-          const datei2 = path4.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
-          await fsp4.writeFile(datei2, ankiNormalisieren(roh, id).text, "utf8");
+          const dir = path5.join(os2.tmpdir(), "Lerndashboard-Anki");
+          await fsp5.mkdir(dir, { recursive: true });
+          const datei2 = path5.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
+          await fsp5.writeFile(datei2, ankiNormalisieren(roh, id).text, "utf8");
           await new Promise(
             (ok, nein) => execFile2("open", ["-a", "Anki", datei2], (err) => err ? nein(httpFehler(404, "Anki wurde nicht gefunden. Lade die Datei herunter und importiere sie in Anki \xFCber Datei \u2192 Importieren.")) : ok())
           );
@@ -1638,13 +1902,19 @@ data: ${stand}
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
-          const auftrag = body.auftrag === "planen" ? "planen" : "vorbereiten";
-          const lauf = laufStarten({ root, modulId: path4.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || void 0 });
+          const mz = zustand.module.find((x) => x.ordner === o);
+          let auftrag = body.auftrag === "planen" || body.auftrag === "aktualisieren" ? body.auftrag : "vorbereiten";
+          if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen";
+          if (auftrag !== "vorbereiten" && mz) {
+            await startBasisSichern(o, mz);
+            if (auftrag === "aktualisieren") await aenderungenSchreiben(o, mz);
+          }
+          const lauf = laufStarten({ root, modulId: path5.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || void 0 });
           return senden(res, 200, { ok: true, lauf });
         }
         if (p === "/api/claude/fortsetzen") {
           const o = modulOrdner(body.modul);
-          return senden(res, 200, { ok: true, lauf: laufFortsetzen(path4.basename(o), zustand.einstellungen.claude.modell || void 0) });
+          return senden(res, 200, { ok: true, lauf: laufFortsetzen(path5.basename(o), zustand.einstellungen.claude.modell || void 0) });
         }
         if (p === "/api/claude/verwerfen") {
           return senden(res, 200, { ok: laufVerwerfen(String(body.modul ?? "")) });
@@ -1660,7 +1930,7 @@ data: ${stand}
         if (p === "/api/oeffnen") {
           const o = modulOrdner(body.modul);
           const abs = body.pfad ? sichererPfad(o, body.pfad) : o;
-          if (!fs4.existsSync(abs)) throw httpFehler(404, "Datei nicht gefunden");
+          if (!fs5.existsSync(abs)) throw httpFehler(404, "Datei nicht gefunden");
           if (process.platform !== "darwin") throw httpFehler(501, "\xD6ffnen in Apps geht nur auf macOS");
           const mit = String(body.mit ?? "standard");
           const a = mit === "vorschau" ? ["-a", "Preview", abs] : mit === "finder" ? ["-R", abs] : [abs];
@@ -1677,7 +1947,7 @@ data: ${stand}
           alleAbbrechen();
           setTimeout(() => {
             if (process.env.LERNDASHBOARD_DIENST === "1") {
-              execFile2("/bin/bash", [path4.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
+              execFile2("/bin/bash", [path5.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
             } else process.exit(0);
           }, 200);
           return;
@@ -1698,12 +1968,12 @@ data: ${stand}
         }
       }
       if (p.startsWith("/api/")) return senden(res, 404, { fehler: "unbekannter Endpunkt" });
-      if (!fs4.existsSync(clientDir)) {
+      if (!fs5.existsSync(clientDir)) {
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
         return res.end("Frontend nicht gebaut. Im Ordner App: pnpm install && pnpm build (oder im Dev-Modus: pnpm dev \u2192 http://localhost:5173)");
       }
       let datei = sichererPfadStatic(clientDir, p);
-      if (!datei || !fs4.existsSync(datei) || fs4.statSync(datei).isDirectory()) datei = path4.join(clientDir, "index.html");
+      if (!datei || !fs5.existsSync(datei) || fs5.statSync(datei).isDirectory()) datei = path5.join(clientDir, "index.html");
       return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
     } catch (e) {
       const status = e.status ?? 500;
@@ -1752,7 +2022,7 @@ async function jsonBody(req) {
   }
 }
 function sichererPfadStatic(basis, p) {
-  const abs = path4.resolve(basis, "." + decodeURIComponent(p));
+  const abs = path5.resolve(basis, "." + decodeURIComponent(p));
   return abs.startsWith(basis) ? abs : null;
 }
 var MIME = {
@@ -1783,22 +2053,22 @@ var MIME = {
   ".ttf": "font/ttf",
   ".ico": "image/x-icon"
 };
-async function dateiSenden(req, res, abs, cache = "no-cache") {
+async function dateiSenden(req, res, abs, cache2 = "no-cache") {
   let st;
   try {
-    st = await fsp4.stat(abs);
+    st = await fsp5.stat(abs);
   } catch {
     throw httpFehler(404, "Datei nicht gefunden");
   }
   if (!st.isFile()) throw httpFehler(400, "Keine Datei");
-  const typ = MIME[path4.extname(abs).toLowerCase()] ?? "application/octet-stream";
+  const typ = MIME[path5.extname(abs).toLowerCase()] ?? "application/octet-stream";
   const headers = {
     "Content-Type": typ,
     "Accept-Ranges": "bytes",
-    "Cache-Control": cache,
+    "Cache-Control": cache2,
     "Last-Modified": st.mtime.toUTCString(),
     "X-Mtime": String(st.mtimeMs),
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path4.basename(abs))}`
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path5.basename(abs))}`
   };
   const range = req.headers.range;
   if (range) {
@@ -1815,12 +2085,12 @@ async function dateiSenden(req, res, abs, cache = "no-cache") {
       }
       res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${ende}/${st.size}`, "Content-Length": ende - start + 1 });
       if (req.method === "HEAD") return res.end();
-      return fs4.createReadStream(abs, { start, end: ende }).pipe(res);
+      return fs5.createReadStream(abs, { start, end: ende }).pipe(res);
     }
   }
   res.writeHead(200, { ...headers, "Content-Length": st.size });
   if (req.method === "HEAD") return res.end();
-  fs4.createReadStream(abs).pipe(res);
+  fs5.createReadStream(abs).pipe(res);
 }
 function icsText(s) {
   return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
@@ -1844,14 +2114,14 @@ function ics(z, nurModul) {
   const d8 = (iso) => iso.replace(/-/g, "");
   const naechsterTag = (iso) => {
     const [y, m, d] = iso.split("-").map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d + 1));
-    return dt.toISOString().slice(0, 10);
+    const dt2 = new Date(Date.UTC(y, m - 1, d + 1));
+    return dt2.toISOString().slice(0, 10);
   };
   const zeitpunkt = (iso, hhmm, plusMin = 0) => {
     const [y, m, d] = iso.split("-").map(Number);
     const [h, mi] = hhmm.split(":").map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d, h, mi + plusMin));
-    return dt.toISOString().slice(0, 16).replace(/[-:]/g, "") + "00";
+    const dt2 = new Date(Date.UTC(y, m - 1, d, h, mi + plusMin));
+    return dt2.toISOString().slice(0, 16).replace(/[-:]/g, "") + "00";
   };
   for (const info2 of alleEinheiten(module)) {
     const e = info2.einheit;

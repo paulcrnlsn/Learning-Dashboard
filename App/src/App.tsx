@@ -33,6 +33,8 @@ export function App() {
 
   if (route.name === "druck") return <Druck id={route.id} pfad={route.pfad} />;
 
+  // Server neuer als die geladene Oberfläche (nach einem Update): einfach neu laden
+  if (zustand && zustand.version && neuer(zustand.version, VERSION) && einmalNeuLaden(zustand.version)) return null;
   if (zustand && zustand.version !== VERSION)
     return (
       <div className="grid min-h-screen place-items-center p-6">
@@ -240,4 +242,25 @@ function NeustartKnopf() {
       {status === "fehler" ? <p className="mt-2 text-[0.82rem] text-bad">{meldung}</p> : null}
     </div>
   );
+}
+
+const neuer = (a: string, b: string) => {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+};
+
+/** Höchstens zweimal je Version automatisch neu laden – verhindert eine Schleife, falls die Dateien noch alt sind */
+function einmalNeuLaden(version: string): boolean {
+  try {
+    const k = `lerndashboard.reload.${version}`;
+    const n = Number(sessionStorage.getItem(k) ?? 0);
+    if (n >= 2) return false;
+    sessionStorage.setItem(k, String(n + 1));
+  } catch {
+    return false;
+  }
+  location.reload();
+  return true;
 }

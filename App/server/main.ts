@@ -4,13 +4,15 @@ import http from "node:http";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import type { AppZustand, FortschrittOp } from "../shared/types";
+import type { AppZustand, Auftrag, FortschrittOp } from "../shared/types";
 import { alleEinheiten, aufgabeMitKey } from "../shared/logik";
 import { dateibaum, scanAlles } from "./scan";
 import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
 import { ankiNormalisieren, ankiStapel } from "../shared/anki";
 import os from "node:os";
-import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder } from "./claude";
+import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder, setNachErfolg } from "./claude";
+import { aenderungenErmitteln, aenderungenSchreiben, planBasisSchreiben, startBasisSichern } from "./basis";
+import { aktiverPlan } from "../shared/aenderungen";
 
 import { VERSION } from "../shared/version";
 const hier = path.dirname(fileURLToPath(import.meta.url));
@@ -118,6 +120,10 @@ async function starten() {
     }, 250);
   });
   laeufeLaden(root, moduleDir, zustand.einstellungen.claude.modell || undefined);
+  setNachErfolg((modulId, auftrag) => {
+    if (auftrag === "vorbereiten") return;
+    planBasisSchreiben(moduleDir, modulId).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
+  });
   process.on("SIGINT", () => (alleAbbrechen(), process.exit(0)));
   process.on("SIGTERM", () => (alleAbbrechen(), process.exit(0)));
 
@@ -138,7 +144,7 @@ async function starten() {
   try {
     fs.watch(moduleDir, { recursive: true }, (_ev, datei) => {
       const d = String(datei ?? "");
-      if (/(^|\/)\.[^/]*\.tmp$/.test(d) || d.endsWith(".DS_Store") || d.includes("/00_Status/laeufe")) return;
+      if (/(^|\/)\.[^/]*\.tmp$/.test(d) || d.endsWith(".DS_Store") || (d.includes("/00_Status/laeufe") && !d.endsWith("plan_basis.json"))) return;
       neuScannen();
     });
   } catch (e) {
@@ -223,6 +229,12 @@ async function starten() {
         return res.end(ankiNormalisieren(roh, id).text);
       }
 
+      if (p === "/api/aenderungen" && req.method === "GET") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        const mz = zustand.module.find((x) => x.ordner === o);
+        return senden(res, 200, mz ? await aenderungenErmitteln(o, mz) : null);
+      }
+
       if (p === "/api/hochladen" && req.method === "PUT") {
         const o = modulOrdner(u.searchParams.get("modul"));
         const pfad = await dateiHochladen(o, String(u.searchParams.get("pfad") ?? ""), req);
@@ -290,7 +302,13 @@ async function starten() {
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
-          const auftrag = body.auftrag === "planen" ? "planen" : "vorbereiten";
+          const mz = zustand.module.find((x) => x.ordner === o);
+          let auftrag: Auftrag = body.auftrag === "planen" || body.auftrag === "aktualisieren" ? body.auftrag : "vorbereiten";
+          if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen"; // ohne Plan gibt es nichts zu aktualisieren
+          if (auftrag !== "vorbereiten" && mz) {
+            await startBasisSichern(o, mz);
+            if (auftrag === "aktualisieren") await aenderungenSchreiben(o, mz);
+          }
           const lauf = laufStarten({ root, modulId: path.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || undefined });
           return senden(res, 200, { ok: true, lauf });
         }

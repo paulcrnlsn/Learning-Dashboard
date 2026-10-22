@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import type { ClaudeInfo, Lauf, LaufEreignis } from "../shared/types";
+import type { Auftrag, ClaudeInfo, Lauf, LaufEreignis } from "../shared/types";
 import { PFADE } from "./scan";
 
 /** Startet Claude Code headless (`claude -p`) im Wurzelordner und meldet den Verlauf live. */
@@ -131,6 +131,11 @@ const timer = new Map<string, NodeJS.Timeout>();
 let melde: () => void = () => {};
 export const setMelder = (f: () => void) => (melde = f);
 export const alleLaeufe = () => [...laeufe.values()];
+let nachErfolg: (modulId: string, auftrag: Auftrag) => void = () => {};
+/** Wird nach jedem erfolgreich beendeten Lauf aufgerufen (z. B. Bezugsstand für „Aktualisieren“ sichern) */
+export const setNachErfolg = (f: typeof nachErfolg) => (nachErfolg = f);
+
+export const BEFEHL_WORT: Record<Auftrag, string> = { vorbereiten: "Vorbereiten", planen: "Planen", aktualisieren: "Aktualisieren" };
 
 const MAX_VERSUCHE = 6;
 const FORTSETZEN_PROMPT = (befehl: string) => `Fortsetzung: Der Auftrag „${befehl}“ wurde unterbrochen (Nutzungslimit oder Fehler).
@@ -248,7 +253,7 @@ export function laufStarten(opts: {
   root: string;
   modulId: string;
   modulOrdner: string;
-  auftrag: "vorbereiten" | "planen";
+  auftrag: Auftrag;
   modell?: string;
   fortsetzen?: { session_id?: string; versuch: number; start: number };
 }): Lauf {
@@ -258,7 +263,7 @@ export function laufStarten(opts: {
   clearTimeout(timer.get(opts.modulId));
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
 
-  const befehl = `${opts.auftrag === "vorbereiten" ? "Vorbereiten" : "Planen"} Module/${opts.modulId}`;
+  const befehl = `${BEFEHL_WORT[opts.auftrag]} Module/${opts.modulId}`;
   const f = opts.fortsetzen;
   const args = [
     "-p",
@@ -398,6 +403,13 @@ export function laufStarten(opts: {
       lauf.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
       if (lauf.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
       ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
+      if (lauf.status === "fertig") {
+        try {
+          nachErfolg(opts.modulId, opts.auftrag);
+        } catch (e) {
+          console.error(e);
+        }
+      }
     }
     speichere(lauf, opts.modulOrdner);
     planeFortsetzung(lauf);

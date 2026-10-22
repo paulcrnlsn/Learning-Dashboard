@@ -179,6 +179,8 @@ export interface Einheit {
   ziel?: string;
   ablauf?: string; // Markdown: Ablauf, Pausen, Methode
   aufgaben?: Aufgabe[];
+  /** Von „Aktualisieren“ geändert oder neu eingefügt – Version und Grund in einem Satz */
+  aenderung?: { version: number; grund: string };
 }
 
 export interface Meilenstein {
@@ -296,8 +298,44 @@ export interface ModulZustand {
   inventar: Inventar | null;
   /** Eigene Links zum Kurs (Moodle usw.), vom Dashboard in 00_Status/links.json */
   links: KursLink[];
+  /** Größe und Änderungszeit je Material-Datei (für den Vergleich mit dem letzten Plan) */
+  materialInfo: { pfad: string; groesse: number; geaendert: number }[];
+  /** Material-Dateien, die nur Zeitstempel/Größe, aber nicht den Inhalt (SHA-256) seit dem Plan geändert haben */
+  materialGleich: string[];
+  planBasis: PlanBasis | null;
   hatLernprogramm: boolean;
   probleme: Problem[];
+}
+
+export type Auftrag = "vorbereiten" | "planen" | "aktualisieren";
+
+/** Stand der Eingaben beim letzten erfolgreichen Planen/Aktualisieren (00_Status/laeufe/plan_basis.json) */
+export interface PlanBasis {
+  schema: "lerndashboard/planbasis@1";
+  /** Start des Laufs, auf dem der Plan beruht */
+  zeit: string;
+  /** Plan nach dem Lauf – nur gültig, solange der aktive Plan noch genau dieser ist */
+  plan: { id: string; version?: number; erstellt?: string };
+  planung: Planung | null;
+  themen: Record<string, Stufe>;
+  material: Record<string, { groesse: number; geaendert: number; sha256?: string }>;
+}
+
+/** Was sich seit dem aktiven Plan geändert hat (00_Status/aenderungen.json, Eingabe für „Aktualisieren“) */
+export interface Aenderungen {
+  schema: "lerndashboard/aenderungen@1";
+  erstellt: string;
+  plan: { id: string; version?: number; erstellt?: string };
+  /** true: exakter Vergleich mit dem gespeicherten Stand des letzten Laufs; false: über Zeitstempel geschätzt */
+  basis_bekannt: boolean;
+  material: { neu: string[]; geaendert: string[]; entfernt: string[] };
+  rahmen: { geaendert: boolean; details: string[] };
+  einschaetzung: { thema: string; titel?: string; vorher?: Stufe; jetzt: Stufe }[];
+  fortschritt: { erledigt: number; schwer: string[]; uebersprungen: string[]; rueckstand: string[]; verschoben: number };
+  analyse_neuer: boolean;
+  /** Gibt es überhaupt etwas einzuarbeiten? */
+  anlass: boolean;
+  zusammenfassung: string[];
 }
 
 export interface KursLink {
@@ -320,7 +358,7 @@ export interface LaufEreignis {
 export interface Lauf {
   id: string;
   modul: string;
-  auftrag: "vorbereiten" | "planen";
+  auftrag: Auftrag;
   start: number;
   ende?: number;
   status: "laeuft" | "fertig" | "fehler" | "abgebrochen" | "pausiert";

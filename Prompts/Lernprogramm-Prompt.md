@@ -1,11 +1,13 @@
-# Lernprogramm-Prompt v5 – Lernpläne für das Lerndashboard
+# Lernprogramm-Prompt v6 – Lernpläne für das Lerndashboard
 
 > **Ablauf aus Sicht des Nutzers**
 > 1. Ordner eines Fachs ins Dashboard ziehen → landet in `Module/<Fach>/Material/`.
 > 2. **Vorbereiten** (Claude): alles einlesen, analysieren, Themenkatalog anlegen. Kein Plan.
 > 3. Im Dashboard: Themen selbst einschätzen, Termine, Sperrzeiten, Intensivphasen und Pensum setzen.
-> 4. **Planen** (Claude): vollständiger Lernplan mit allen Lernmaterialien. Spätere „Planen"-Läufe
->    arbeiten den Fortschritt ein und planen ab heute neu.
+> 4. **Planen** (Claude): vollständiger Lernplan mit allen Lernmaterialien.
+> 5. **Aktualisieren** (Claude): Danach ändert sich der Plan nur noch gezielt – Claude arbeitet genau
+>    das ein, was sich seit dem letzten Plan geändert hat (Material, Rahmen, Einschätzung, Fortschritt),
+>    und lässt alles andere stehen. Komplett neu geplant wird nur auf ausdrücklichen Befehl `Planen`.
 >
 > Gestartet wird per Knopf im Dashboard (Claude Code, `claude -p`) oder per Befehl im Claude-Projekt,
 > das mit dem Ordner `Lerndashboard/` verbunden ist. In beiden Fällen gilt dieser Prompt; `CLAUDE.md`
@@ -21,7 +23,8 @@
    Prüfungstaktik), steht in `strategie` bzw. `ablauf` (Markdown) oder in den PDFs – es wird nie
    weggelassen.
 2. **Der Ordner ist die Datenbank.** Claude schreibt `modul.json` und `*.plan.json`. Das Dashboard
-   schreibt `planung.json` und `fortschritt.json` (und `einstellungen.json` für eigene Zwecke); diese Dateien liest Claude nur.
+   schreibt `planung.json`, `fortschritt.json`, `aenderungen.json` und `links.json` (und `einstellungen.json`
+   für eigene Zwecke); diese Dateien liest Claude nur.
 3. **Keine erfundenen Inhalte.** Jede fachliche Aussage trägt eine Quelle aus dem Material.
    Unsicheres wird markiert (`[Annahme]`, `[geschätzt]`, `[OCR]`) statt geglättet. Keine Formel,
    kein Ergebnis und keine Seitenangabe ohne Prüfung am Material.
@@ -35,7 +38,10 @@
 7. **Alles genau einmal schreiben.** Jeder Inhalt existiert in genau einer Datei. Der Lernplan steht
    nur in `lernplan.plan.json` (Druckfassung erzeugt das Dashboard daraus, ohne KI); das Kompendium
    nur in `kap_Txx.md`. Keine zweite Fassung als Markdown, LaTeX oder PDF. Bei erneuten Läufen nur
-   ändern, was sich ändern muss (Abschnitt 7.6) – das hält Zeit und Nutzungskosten niedrig.
+   ändern, was sich ändern muss (Abschnitt 7.7) – das hält Zeit und Nutzungskosten niedrig.
+8. **Stabilität vor Optimalität.** Ein bestehender Plan ist die Arbeitsgrundlage des Nutzers. Er wird
+   nur dort geändert, wo eine Änderung der Eingaben es erfordert oder ein klarer Lerngewinn entsteht –
+   nie, weil eine Neuplanung „etwas eleganter“ wäre.
 
 ---
 
@@ -44,7 +50,8 @@
 | Befehl | Wirkung |
 |---|---|
 | `Vorbereiten Module/<X>` | Lauf A (Abschnitt 6): Inventur, Analyse, Themenkatalog, `modul.json` mit `analyse`. |
-| `Planen Module/<X>` | Lauf B (Abschnitt 7): Lernplan erstellen oder – wenn schon einer existiert – Fortschritt einarbeiten und ab heute neu planen. |
+| `Planen Module/<X>` | Lauf B (Abschnitt 7.1–7.5): Lernplan erstellen. Existiert schon einer: komplett ab heute neu planen (7.6) – nur auf ausdrücklichen Wunsch. |
+| `Aktualisieren Module/<X>` | Lauf C (Abschnitt 7.7): nur die Änderungen seit dem letzten Plan einarbeiten (`aenderungen.json`), alles andere bleibt. Standard für jeden Plan-Update. |
 | `Vorrechnen Module/<X>: <Aufgaben-ID oder Beschreibung>` | Aufgabe gegen die Musterlösung vorrechnen (Abschnitt 8.1). |
 | `Wochenreview` | Überblick über alle Module (Abschnitt 8.2). |
 
@@ -89,12 +96,28 @@ passendes Modul, gilt dieses.
 - `abgeschlossen`: Datum, an dem der Nutzer den Kurs abgeschlossen hat. Solche Module werden nicht mehr
   geplant und bei Konflikten über Module hinweg ignoriert.
 
-### 2.3 Andere Module
+### 2.3 `Lernprogramm/00_Status/aenderungen.json` (Dashboard, nur bei `Aktualisieren`)
+
+Vom Dashboard beim Start von `Aktualisieren` geschrieben: was sich seit dem aktiven Plan (`plan.id`,
+`plan.version`) geändert hat.
+- `material.neu | geaendert | entfernt` – Pfade in `Material/` (geänderte per SHA-256 bestätigt).
+- `rahmen.details` – lesbare Liste der geänderten Einstellungen aus `planung.json` (z. B.
+  „Lerntage: Di, Do → Mo, Do“, „Neuer Termin: Bonustest 2 (12.12.2026)“). Leer = Rahmen inhaltlich gleich.
+- `einschaetzung[]` – Themen mit `vorher` → `jetzt`.
+- `fortschritt` – seit dem Plan `schwer`- und `uebersprungen`-Schlüssel, `rueckstand` (offene Aufgaben
+  vergangener Einheiten), Anzahl `erledigt`, `verschoben`.
+- `analyse_neuer` – die Analyse wurde nach dem Plan ergänzt (neues Material schon eingelesen).
+- `basis_bekannt: false` – der Stand vom letzten Plan war nicht gespeichert; die Angaben sind über
+  Zeitstempel geschätzt. Dann zusätzlich selbst prüfen: `inventar.json` gegen `Material/`, `planung.json`
+  gegen das, was der Plan voraussetzt (Lerntage, Dauer, Termine, Sperrzeiten in `phasen`/`einheiten`).
+- `anlass: false` – nichts einzuarbeiten.
+
+### 2.4 Andere Module
 
 Für Konflikte über Module hinweg liest Claude in `Planen` die `planung.json`, `*.plan.json` und
 Termine aller anderen, nicht abgeschlossenen Module unter `Module/` (nur lesen).
 
-### 2.4 Optional
+### 2.5 Optional
 
 `Module/<X>/ECKDATEN.md` (ältere Module) – wird berücksichtigt, `planung.json` hat Vorrang.
 
@@ -144,6 +167,7 @@ Lerndashboard/
         │   ├── STATUS.md                ← Weichen, Entscheidungen, Annahmen, Planstand, QS-Checkliste
         │   ├── CHANGELOG.md             ← datiert: was, wann, warum
         │   ├── links.json               ← eigene Kurs-Links des Nutzers (Dashboard, nur lesen)
+        │   ├── aenderungen.json         ← Änderungen seit dem Plan (Dashboard, nur lesen; 2.3)
         │   └── laeufe/                  ← Protokolle der Dashboard-Läufe (nicht anfassen)
         ├── 01_Inventar/
         │   ├── inventar.json            ← Kontrakt (Claude): jede Datei aus Material/ mit Lesestatus (5.3)
@@ -303,7 +327,9 @@ und ohne `..`, IDs ohne `/`.
   `regulaer | intensiv | sperre | pruefung`). Das Dashboard zeichnet daraus die Zeitleiste.
 - **Einheit** = ein Lernblock an einem Tag: Pflicht `id`, `datum`, `titel`; außerdem `uhrzeit`,
   `dauer_min`, `themen`, `phase` (Phasen-ID), `ziel`, `ablauf` (bei Einheiten > 60 min Pflicht),
-  `aufgaben`. Summe der Aufgaben-Dauern ≤ `dauer_min` minus Pausen.
+  `aufgaben`. Summe der Aufgaben-Dauern ≤ `dauer_min` minus Pausen. Von `Aktualisieren` geänderte oder
+  neue Einheiten tragen `"aenderung": {"version": <neue Planversion>, "grund": "<ein Satz>"}` – das
+  Dashboard zeigt den Grund an der Einheit („Neu in v3: UE-07 (aktuelles Blatt) statt UE-WS1011-07-2“).
 - **Aufgabe** = das, was abgehakt wird: Pflicht `id`, `titel`; `art` ∈ `theorie | einstieg | uebung |
   klausuraufgabe | probeklausur | wiederholung | anki | video | lesen | sonstiges`, `prio` ∈ `P1 | P2 | P3`,
   `quelle`/`loesung` = `{pfad, seite}` immer, wenn die Datei existiert (physische PDF-Seite, auf der
@@ -518,7 +544,10 @@ Alle Lernmaterialien entstehen in diesem Lauf in voller Qualität – jedes gena
 - **`modul.json`** aktualisieren: `termine` = `planung.termine`, Dokumente (Kurzfassungen,
   Formelsammlung, Anki), Kapitel unter `themen[].dokumente`.
 
-### 7.6 Erneutes Planen (Plan existiert schon)
+### 7.6 Komplett neu planen (Befehl `Planen`, Plan existiert schon)
+
+Nur auf ausdrücklichen Befehl `Planen` – etwa wenn sich der Rahmen grundlegend geändert hat oder der
+Nutzer einen frischen Plan will. Für alle anderen Updates gilt 7.7.
 
 1. Fortschritt auswerten:
    - offene Aufgaben vergangener Einheiten → in kommende Einheiten (P1 zuerst; P3 ggf. streichen –
@@ -540,7 +569,59 @@ Alle Lernmaterialien entstehen in diesem Lauf in voller Qualität – jedes gena
    betroffene Dateien nicht anfassen.
 4. In `strategie` einen Abschnitt **Änderungen** (was wurde warum umgeplant).
 
-### 7.7 Abschluss
+### 7.7 Lauf C: Aktualisieren (nur Änderungen einarbeiten)
+
+Ziel: den bestehenden Plan **minimal-invasiv** auf den neuen Stand bringen. Alles, was von keiner
+Änderung betroffen ist, bleibt exakt so, wie es ist.
+
+1. **Änderungen lesen:** `00_Status/aenderungen.json` (2.3). Fehlt die Datei (Start aus dem Chat),
+   dieselben Punkte selbst ermitteln: `Material/` gegen `inventar.json`, `planung.json` gegen den Plan,
+   `fortschritt.json` seit `plan.erstellt`. `anlass: false` und nichts gefunden → Plan nicht anfassen,
+   nur kurz melden („keine Änderungen seit Version N“) und enden.
+2. **Neues Material zuerst einlesen** – nur die Dateien aus `material.neu`/`geaendert`, die noch nicht
+   (oder mit anderem Hash) in `inventar.json` stehen: Inventar, Text/OCR, Register (neue Aufgaben-IDs,
+   bestehende IDs nie ändern), betroffene Analysen ergänzen, `analyse.stand` setzen – wie Lauf A, aber
+   ausschließlich für diese Dateien. Keine neue Gesamtanalyse.
+3. **Jede Änderung einzeln bewerten** (Notiz in `.tmp/`): Änderung → betroffene künftige Einheiten →
+   Maßnahme. Maßnahmen je Art:
+
+   | Änderung | Maßnahme im Plan |
+   |---|---|
+   | Neues Übungsblatt / Tutorium des laufenden Semesters | In künftigen Einheiten zum selben Thema gleichwertige ältere Aufgaben (Archiv-Jahrgänge, gleiche Technik, ähnliche Schwierigkeit) durch die neuen ersetzen – aktuelle Blätter haben Vorrang, sie zeigen den Fokus des Dozenten. Dauer und Datum der Einheit bleiben; Ersetztes in die Reserve (`anhang` → Aufgabenkompass). Liegt das Thema schon hinter dem Nutzer: ein bis zwei Aufgaben daraus in die nächste passende Wiederholung. |
+   | Neue Lösungen zu vorhandenen Aufgaben | Nur `loesung` nachtragen. |
+   | Neue Altklausur | Register und Klassiker-Statistik ergänzen; als Probeklausur vormerken, wenn sie aktueller ist als die reservierte; sonst einzelne Aufgaben in die Klausurphase. Zeigt sie ein neues Muster, einmal in `strategie` nennen. |
+   | Neues Skriptkapitel / neue Folien | Kompendium-Kapitel des Themas ergänzen. Plan nur ändern, wenn ein neues Thema entsteht: dann Einheiten am Ende des passenden Abschnitts einfügen, Zeit aus Puffer oder P3-Aufgaben. |
+   | Geänderte oder entfernte Datei | Verweise (`quelle`/`loesung`, Seiten) prüfen und umhängen; Aufgabe nur ersetzen, wenn es keine Entsprechung mehr gibt. |
+   | Einschätzung besser (z. B. unsicher → sicher) | Künftige Einheiten des Themas **vertiefen statt wiederholen**: Einstiegs- und Grundaufgaben durch Klausuraufgaben bzw. Mischaufgaben ersetzen, Theorieblöcke kürzen; frei werdende Zeit an das schwächste Thema oder in Puffer. Termine und Reihenfolge bleiben. |
+   | Einschätzung schlechter | Einstiegsaufgaben und eine zusätzliche Wiederholung einplanen; Zeit aus dem stärksten Thema, aus P3 oder Puffer. |
+   | `schwer` | Dieselbe Aufgabe nach 3–7 Tagen ohne Lösung wiederholen und eine zweite Aufgabe gleichen Typs, beides in passende künftige Einheiten. Häufen sich `schwer` in einem Thema: wie „Einschätzung schlechter“. |
+   | `uebersprungen` | Nicht nachplanen; gleichartige künftige Aufgaben auf P3. Widerspricht das klar der Evidenz (Klassiker), einmal in `strategie` darauf hinweisen. |
+   | Rückstand | Offene P1/P2-Aufgaben in die nächsten Einheiten (gleiche Aufgaben-ID, neue Einheit), dafür P3-Aufgaben verdrängen; reicht das nicht, Puffer nutzen. P3 aus dem Rückstand verfallen lassen (CHANGELOG). |
+   | Lerntage, Termine pro Woche oder Dauer geändert | Die künftigen Inhalte **in ihrer Reihenfolge** auf die neuen Termine verteilen: Einheiten verschieben; bei kürzerer Dauer teilen, bei längerer zusammenlegen. Inhalte nicht neu erfinden. Passt der Stoff nicht mehr in die Zeit, nach Priorität kürzen und unter **Gekürzt** begründen. |
+   | Neue Sperrzeit | Einheiten daraus auf benachbarte Lerntage schieben; nur wenn nötig P3 streichen. |
+   | Neue Intensivphase | Mit Vorgezogenem aus späteren Wochen, Probeklausur/Generalprobe und Wiederholung füllen; spätere Wochen entsprechend entlasten. |
+   | Neuer oder verschobener Termin (Bonustest, Abgabe, Klausur) | Gezielte Vorbereitungseinheit(en) davor, Kurzfassung (7.4), Wiederholung danach; übrige Einheiten nur verschieben, soweit nötig. |
+   | Hinweise, Hilfsmittel, Stil geändert | Gezielt die betroffenen Einheiten bzw. Abschnitte anpassen (z. B. Auswendig-Checkliste, Aufgabenmix). |
+
+4. **Unverändertes bleibt unverändert.** Einheiten ohne Bezug zu einer Änderung behalten ID, Datum,
+   Titel, Ablauf und Aufgaben exakt (nicht umformulieren, nicht umsortieren). Vergangene Einheiten nie
+   ändern. ID-Regeln (5.2) gelten. Betrifft der Umbau mehr als etwa ein Drittel der künftigen Einheiten,
+   ist das ein Warnsignal: auf das Nötigste reduzieren oder in **Änderungen** begründen, warum es nötig war.
+5. **Kennzeichnen:** Jede geänderte oder neue Einheit bekommt `aenderung` (`version` = neue Planversion,
+   `grund` = ein konkreter Satz, z. B. „UE-07 (aktuelles Blatt) statt UE-WS1011-07-2“, „verdichtet:
+   T04 jetzt sicher“). `aenderung` älterer Updates an unveränderten Einheiten bleibt stehen.
+6. **Plan fortschreiben:** alte Datei nach `99_Archiv/`, `version` + 1, `erstellt` = jetzt, `basis` neu
+   (2.1, 2.2). In `strategie` den Abschnitt **Änderungen** ersetzen: für jede Zeile aus
+   `aenderungen.json` „Änderung → Maßnahme (Einheiten)“ – auch „keine Anpassung nötig, weil …“.
+   Übrige Abschnitte von `strategie`, `anhang`, `phasen`, `meilensteine` nur dort anpassen, wo eine
+   Änderung sie betrifft.
+7. **Lieferobjekte nur für Betroffenes:** Kompendium-Kapitel, Anki (bestehende GUIDs nie ändern),
+   Formelsammlung, Kurzfassungen nur für betroffene Themen und Termine. Nicht betroffene Dateien nicht
+   öffnen, um sie „mitzupflegen“.
+8. Validieren (5.4), bei geändertem Deck `anki`-Befehl, CHANGELOG, `erledigt.md`. Zusammenfassung in
+   3–6 Stichpunkten: was sich geändert hat und was im Plan daraufhin angepasst wurde.
+
+### 7.8 Abschluss
 
 Validieren (5.4), QS-Checkliste (Abschnitt 9) in `STATUS.md`, CHANGELOG. Zusammenfassung in 3–5
 Sätzen: gewähltes Pensum mit Begründung, Phasen, Besonderheiten, Annahmen.
@@ -560,7 +641,7 @@ Zahlenbeispiel).
 
 Alle Module lesen, Antwort im Chat: geplante vs. erledigte Zeit dieser Woche je Modul, offene Aufgaben,
 Trend der Selbsteinschätzungen, Termine der nächsten 14 Tage, Konflikte zwischen Modulen, welches Modul
-ein erneutes „Planen" braucht. Pläne nur nach Zustimmung ändern.
+ein „Aktualisieren" braucht. Pläne nur nach Zustimmung ändern.
 
 ---
 
@@ -581,6 +662,9 @@ ein erneutes „Planen" braucht. Pläne nur nach Zustimmung ändern.
 - [ ] `strategie` enthält Pensum mit Rechnung, Reihenfolge, Termine, Prüfungstaktik, Annahmen.
 - [ ] `strategie` und `anhang` vorhanden; Markdown-Formeln stehen in `$…$`; keine Zweitfassung des Plans erzeugt; `.tmp/` aufgeräumt.
 - [ ] Anki: GUIDs mit Modul-Präfix, keine doppelten GUIDs, `anki`-Befehl ohne Fehler.
+- [ ] Nur `Aktualisieren`: jede Zeile aus `aenderungen.json` in **Änderungen** beantwortet; jede geänderte
+      oder neue Einheit trägt `aenderung` mit der neuen Version; alle anderen künftigen Einheiten sind
+      unverändert (Vergleich mit der Fassung in `99_Archiv/`).
 
 ---
 

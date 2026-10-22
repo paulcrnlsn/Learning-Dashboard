@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Check, CircleDashed, ExternalLink, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
-import type { HilfsmittelProfil, Intensivphase, ModulZustand, Planung, Termin, TerminTyp, Wochentag, Zeitraum } from "../../../shared/types";
+import type { Auftrag, HilfsmittelProfil, Intensivphase, ModulZustand, Planung, Termin, TerminTyp, Wochentag, Zeitraum } from "../../../shared/types";
+import { aenderungenBerechnen, aktiverPlan } from "../../../shared/aenderungen";
 import { STANDARD_PLANUNG } from "../../../shared/types";
 import { isoHeute } from "../../../shared/logik";
 import { api, hrefFuer, useStore } from "../../store";
@@ -66,8 +67,8 @@ export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
   const zl = zeitleisteAusPlanung(entwurf);
   const mb = machbarkeit(m, entwurf);
 
-  const starte = async (auftrag: "vorbereiten" | "planen") => {
-    if (auftrag === "planen") await sofortSpeichern();
+  const starte = async (auftrag: Auftrag) => {
+    if (auftrag !== "vorbereiten") await sofortSpeichern();
     await starteLauf(m.id, auftrag);
   };
 
@@ -105,6 +106,31 @@ export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
 
 /* ---------------- Ablauf ---------------- */
 
+/** Was „Aktualisieren“ einarbeiten wird – dieselbe Berechnung, die Claude als aenderungen.json bekommt */
+function AenderungsListe({ d, version }: { d: NonNullable<ReturnType<typeof aenderungenBerechnen>>; version?: number }) {
+  const [alle, setAlle] = useState(false);
+  const zeilen = alle ? d.zusammenfassung : d.zusammenfassung.slice(0, 5);
+  return (
+    <div className="w-full pl-10 text-[0.8rem]">
+      <div className="text-text-3">Seit {version ? `Version ${version}` : "dem Plan"} geändert – nur das arbeitet „Aktualisieren“ ein:</div>
+      <ul className="mt-1 space-y-0.5 text-text-2">
+        {zeilen.map((z, i) => (
+          <li key={i} className="flex gap-2">
+            <span className="mt-[0.55em] h-1 w-1 shrink-0 rounded-full bg-text-3" />
+            <span>{z}</span>
+          </li>
+        ))}
+      </ul>
+      {d.zusammenfassung.length > 5 ? (
+        <button onClick={() => setAlle((x) => !x)} className="mt-1 text-text-3 hover:text-text">
+          {alle ? "Weniger" : `Alle ${d.zusammenfassung.length} anzeigen`}
+        </button>
+      ) : null}
+      {!d.basis_bekannt ? <div className="mt-1 text-text-3">Erster Abgleich: Der Stand vom letzten Plan ist nicht gespeichert, Claude gleicht Material und Rahmen deshalb selbst mit dem Plan ab.</div> : null}
+    </div>
+  );
+}
+
 function SchrittIcon({ s }: { s: Schritt }) {
   if (s.status === "fertig") return <span className="grid h-6 w-6 place-items-center rounded-full bg-ok-soft text-ok"><Check size={13} strokeWidth={3} /></span>;
   if (s.status === "laeuft") return <span className="grid h-6 w-6 place-items-center rounded-full bg-accent-soft text-accent"><Loader2 size={13} className="animate-spin" /></span>;
@@ -112,13 +138,22 @@ function SchrittIcon({ s }: { s: Schritt }) {
   return <span className="grid h-6 w-6 place-items-center rounded-full border border-line-2 text-text-3"><CircleDashed size={12} /></span>;
 }
 
-function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritte: Schritt[]; laufend: boolean; onStart: (a: "vorbereiten" | "planen") => void }) {
+function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritte: Schritt[]; laufend: boolean; onStart: (a: Auftrag) => void }) {
   const { zustand } = useStore();
   const claude = zustand!.claude;
   const projektUrl = zustand!.einstellungen.claude.projekt_url;
   const hatThemen = !!m.modul?.themen?.length;
 
-  const claudeAktion = (auftrag: "vorbereiten" | "planen", schritt: Schritt, label: string, bereit: boolean) => {
+  const [neuBestaetigen, setNeuBestaetigen] = useState(false);
+  useEffect(() => {
+    if (!neuBestaetigen) return;
+    const t = setTimeout(() => setNeuBestaetigen(false), 5000);
+    return () => clearTimeout(t);
+  }, [neuBestaetigen]);
+  const plan = aktiverPlan(m);
+  const delta = plan ? aenderungenBerechnen(m, isoHeute()) : null;
+
+  const claudeAktion = (auftrag: Auftrag, schritt: Schritt, label: string, bereit: boolean, variante?: "leise") => {
     if (!claude.verfuegbar)
       return (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -132,8 +167,8 @@ function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritt
       );
     const primaer = schritt.status === "offen" || schritt.status === "veraltet";
     return (
-      <Knopf klein variante={primaer && bereit ? "primaer" : "normal"} disabled={!bereit || laufend} onClick={() => onStart(auftrag)}>
-        <Sparkles size={13} /> {label}
+      <Knopf klein variante={variante ?? (primaer && bereit ? "primaer" : "normal")} disabled={!bereit || laufend} onClick={() => onStart(auftrag)}>
+        {variante ? null : <Sparkles size={13} />} {label}
       </Knopf>
     );
   };
@@ -159,7 +194,24 @@ function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritt
                 <Knopf klein variante={x.status === "fertig" ? "leise" : "normal"}>Themen einschätzen</Knopf>
               </a>
             ) : null}
-            {x.id === "plan" ? claudeAktion("planen", x, m.plaene.length ? "Lernplan aktualisieren" : "Lernplan erstellen", hatThemen) : null}
+            {x.id === "plan" && !plan ? claudeAktion("planen", x, "Lernplan erstellen", hatThemen) : null}
+            {x.id === "plan" && plan ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!claude.verfuegbar ? (
+                  claudeAktion("aktualisieren", x, "", hatThemen)
+                ) : neuBestaetigen ? (
+                  <Knopf klein variante="leise" disabled={laufend} onClick={() => (setNeuBestaetigen(false), onStart("planen"))} title="Plant alle Einheiten ab heute neu – auch die, an denen sich nichts geändert hat">
+                    Wirklich komplett neu planen?
+                  </Knopf>
+                ) : (
+                  <Knopf klein variante="leise" disabled={laufend} onClick={() => setNeuBestaetigen(true)} title="Alle Einheiten ab heute neu planen statt nur Änderungen einarbeiten">
+                    Komplett neu planen
+                  </Knopf>
+                )}
+                {claude.verfuegbar ? claudeAktion("aktualisieren", x, "Lernplan aktualisieren", hatThemen) : null}
+              </div>
+            ) : null}
+            {x.id === "plan" && plan && delta?.anlass && !laufend ? <AenderungsListe d={delta} version={plan.version} /> : null}
           </li>
         ))}
       </ol>

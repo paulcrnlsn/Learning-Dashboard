@@ -23,18 +23,30 @@ Jede Aufgabe hat drei Knöpfe: **Verstanden**, **Verstanden, aber schwer** (komm
 zur Wiederholung) und **Übersprungen** (hältst du für nicht prüfungsrelevant – wird nicht nachgeplant).
 Ein zweiter Klick auf den aktiven Knopf setzt zurück.
 
-## Wann neu planen?
+## Wann aktualisieren?
 
-Abhaken und Verschieben brauchen kein neues Planen. „Lernplan aktualisieren" lohnt sich, wenn das
-Dashboard es vorschlägt, also wenn
-- du Rahmen oder Selbsteinschätzung geändert hast,
-- neues Material analysiert wurde (z. B. neue Übungsblätter: Dateien in den Kurs ziehen →
-  „Neues Material einlesen" → danach „Lernplan aktualisieren"),
-- sich mindestens 6 offene Aufgaben angestaut haben.
+Abhaken und Verschieben brauchen kein neues Planen. Unter Planung erscheint „Lernplan aktualisieren",
+sobald sich seit dem Plan wirklich etwas geändert hat – darunter steht die Liste, was genau:
+- neue oder geänderte Dateien im Material (z. B. das neue Übungsblatt; geänderte Dateien werden per
+  Prüfsumme bestätigt),
+- echte Änderungen am Rahmen (z. B. „Lerntage: Di, Do → Mo, Do"; nur erneut speichern zählt nicht),
+- geänderte Selbsteinschätzungen,
+- als schwer markierte oder übersprungene Aufgaben und Rückstand.
 
-Ohne solche Anlässe reicht etwa alle 3–4 Wochen ein Update, damit „schwer" markierte Aufgaben
-wiederholt werden. Claude schreibt dabei nur die Einheiten ab heute neu; Kompendium und Anki nur für
-Themen mit neuem Material.
+**Aktualisieren** arbeitet nur diese Änderungen ein: z. B. aktuelles Übungsblatt statt einer Archiv-
+Aufgabe, ein jetzt sicheres Thema vertiefen statt wiederholen, Einheiten auf neue Lerntage verschieben.
+Neue Dateien liest Claude dabei gleich mit ein. Alle anderen Einheiten bleiben exakt, wie sie sind;
+geänderte tragen den Hinweis „Neu in v3: …". Was warum angepasst wurde, steht im Plan unter Strategie →
+Änderungen.
+
+**Komplett neu planen** (kleiner Knopf daneben) plant alle Einheiten ab heute neu – nur, wenn du das
+wirklich willst, z. B. nach einer grundlegend neuen Semesterplanung.
+
+Technik: Nach jedem erfolgreichen Planen/Aktualisieren speichert das Dashboard den Stand der Eingaben
+(`00_Status/laeufe/plan_basis.json`: Rahmen, Einschätzung, Prüfsummen des Materials). Beim nächsten
+Aktualisieren vergleicht es damit und übergibt Claude das Ergebnis als `00_Status/aenderungen.json`.
+Für Pläne, die vor Version 2.7 entstanden sind, fehlt dieser Stand beim ersten Mal; dann wird über
+Zeitstempel geschätzt und Claude gleicht selbst ab.
 
 ## Anki
 
@@ -73,8 +85,8 @@ oder direkt im Finder einen Ordner unter `Module/` anlegst – das Ordnersymbol 
 
 ## Claude aus dem Dashboard starten
 
-Die Knöpfe „Analyse starten" und „Lernplan erstellen" rufen **Claude Code** lokal auf
-(`claude -p "Vorbereiten Module/<X>"` bzw. `"Planen Module/<X>"`). Der Fortschritt erscheint live im
+Die Knöpfe „Analyse starten", „Lernplan erstellen" und „Lernplan aktualisieren" rufen **Claude Code**
+lokal auf (`claude -p "Vorbereiten Module/<X>"`, `"Planen Module/<X>"` bzw. `"Aktualisieren Module/<X>"`). Der Fortschritt erscheint live im
 Tab Planung, abbrechen ist jederzeit möglich, Protokolle liegen in `Lernprogramm/00_Status/laeufe/`.
 
 - Claude Code muss installiert und angemeldet sein (`claude` einmal im Terminal starten). Das
@@ -102,7 +114,7 @@ Lerndashboard/
 ├── Lerndashboard starten.command / Lerndashboard stoppen.command
 ├── CLAUDE.md                        ← verweist Claude auf den Prompt
 ├── einstellungen.json               ← Dashboard: Claude-Einstellungen
-├── Prompts/Lernprogramm-Prompt.md   ← Arbeitsanweisung für Claude (v5)
+├── Prompts/Lernprogramm-Prompt.md   ← Arbeitsanweisung für Claude (v6)
 ├── Module/<Fach>/
 │   ├── Material/                    ← dein Material
 │   └── Lernprogramm/                ← von Claude erzeugt (plus planung.json und fortschritt.json vom Dashboard)
@@ -120,6 +132,8 @@ Lerndashboard/
 | `Lernprogramm/00_Status/planung.json` | Dashboard (Rahmen aus dem Tab Planung) |
 | `Lernprogramm/06_Fortschritt/fortschritt.json` | Dashboard (Abhaken, Verschieben, Einschätzung) |
 | `Lernprogramm/00_Status/links.json` | Dashboard (eigene Kurs-Links, z. B. Moodle; Tab Material) |
+| `Lernprogramm/00_Status/aenderungen.json` | Dashboard (Änderungen seit dem Plan, beim Start von „Aktualisieren") |
+| `Lernprogramm/00_Status/laeufe/plan_basis.json` | Dashboard (Stand der Eingaben beim letzten Plan) |
 | `einstellungen.json` | Dashboard (Modellwahl, Projekt-Link) |
 
 Was wo gespeichert wird:

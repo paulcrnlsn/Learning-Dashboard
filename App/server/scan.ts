@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { DateiEintrag, Einstellungen, Inventar, Modul, ModulZustand, Plan, Planung, Problem } from "../shared/types";
+import type { DateiEintrag, Einstellungen, Inventar, Modul, ModulZustand, Plan, PlanBasis, Planung, Problem } from "../shared/types";
 import { normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
 import { ankiNormalisieren } from "../shared/anki";
+import { sha256 } from "./hash";
 
 export const PFADE = {
   modul: "Lernprogramm/00_Status/modul.json",
@@ -13,6 +14,9 @@ export const PFADE = {
   inventar: "Lernprogramm/01_Inventar/inventar.json",
   laeufe: "Lernprogramm/00_Status/laeufe",
   links: "Lernprogramm/00_Status/links.json",
+  planBasis: "Lernprogramm/00_Status/laeufe/plan_basis.json",
+  startBasis: "Lernprogramm/00_Status/laeufe/start_basis.json",
+  aenderungen: "Lernprogramm/00_Status/aenderungen.json",
   anki: "Lernprogramm/05_Anki/deck.txt",
   material: "Material",
   einstellungen: "einstellungen.json", // relativ zur Wurzel
@@ -136,7 +140,9 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
   if (pj2.fehler) probleme.push({ datei: PFADE.planung, meldung: pj2.fehler, schwere: "fehler" });
   else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, new Date().toISOString().slice(0, 10));
 
-  const materialPfade = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 })).map((e) => e.pfad);
+  const materialFlach = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 }));
+  const materialPfade = materialFlach.map((e) => e.pfad);
+  const materialInfo = materialFlach.map((e) => ({ pfad: e.pfad, groesse: e.groesse ?? 0, geaendert: Math.round(e.geaendert ?? 0) }));
   const materialDateien = materialPfade.length;
 
   let inventar: Inventar | null = null;
@@ -152,6 +158,18 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     for (const p of materialPfade)
       if (!bekannt.has(p)) probleme.push({ datei: PFADE.inventar, meldung: `Datei fehlt im Inventar (noch nicht eingelesen): ${p}`, schwere: "warnung" });
   }
+
+  const bj = await leseJson(path.join(ordner, PFADE.planBasis));
+  const bd = bj.daten as PlanBasis | undefined;
+  const planBasis: PlanBasis | null = bd && bd.schema === "lerndashboard/planbasis@1" && bd.plan && bd.material ? bd : null;
+  // Dateien mit anderer Größe/Zeit als beim letzten Plan, aber gleichem Inhalt (z. B. neu kopiert) → keine Änderung
+  const materialGleich: string[] = [];
+  if (planBasis)
+    for (const d of materialInfo) {
+      const b = planBasis.material[d.pfad];
+      if (!b?.sha256 || (b.groesse === d.groesse && Math.abs(b.geaendert - d.geaendert) <= 1500)) continue;
+      if ((await sha256(path.join(ordner, d.pfad), d.groesse, d.geaendert)) === b.sha256) materialGleich.push(d.pfad);
+    }
 
   const lj = await leseJson(path.join(ordner, PFADE.links));
   if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
@@ -193,6 +211,9 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     materialPfade,
     inventar,
     links,
+    materialInfo,
+    materialGleich,
+    planBasis,
     hatLernprogramm,
     probleme,
   };

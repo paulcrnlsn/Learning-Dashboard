@@ -1,3 +1,5 @@
+import type { Auftrag } from "../shared/types";
+
 /** Befehle für Claude – müssen zu Abschnitt „Befehle“ im Lernprogramm-Prompt passen. */
-export const befehl = (auftrag: "vorbereiten" | "planen", modulId: string) =>
-  `${auftrag === "vorbereiten" ? "Vorbereiten" : "Planen"} Module/${modulId}`;
+const WORT: Record<Auftrag, string> = { vorbereiten: "Vorbereiten", planen: "Planen", aktualisieren: "Aktualisieren" };
+export const befehl = (auftrag: Auftrag, modulId: string) => `${WORT[auftrag]} Module/${modulId}`;

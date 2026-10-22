@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, BookOpen, CalendarClock, Check, ChevronDown, FileCheck2, FileText, Flame, MoreHorizontal, RotateCcw, SkipForward } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarClock, Check, ChevronDown, FileCheck2, FileText, Flame, MoreHorizontal, RefreshCw, RotateCcw, SkipForward } from "lucide-react";
 import type { Aufgabe, AufgabenFortschritt, AufgabenStatus } from "../../shared/types";
 import { addTage, aufgabeMitKey, einheitKey, isoHeute, type EinheitInfo } from "../../shared/logik";
 import { useStore } from "../store";
@@ -85,6 +85,12 @@ export function EinheitBlock({ info, zeigeModul = true, zeigePlan = true }: { in
             {zeigePlan && m.plaene.length > 1 ? <span>{info.plan.titel}</span> : null}
             {e.ziel ? <span className="text-text-2">{e.ziel}</span> : null}
           </div>
+          {e.aenderung && e.aenderung.version === info.plan.version && !fertig ? (
+            <div className="mt-1 inline-flex max-w-full items-start gap-1.5 rounded-md bg-accent-soft px-2 py-0.5 text-[0.76rem] text-accent" title={`Beim Update auf Version ${e.aenderung.version} geändert`}>
+              <RefreshCw size={12} className="mt-[3px] shrink-0" />
+              <span>Neu in v{e.aenderung.version}: {e.aenderung.grund}</span>
+            </div>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-3 pt-0.5">
           <div className="text-right">

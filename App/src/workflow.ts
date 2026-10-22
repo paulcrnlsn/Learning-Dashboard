@@ -1,5 +1,7 @@
-import type { ModulZustand, Plan, Planung, Stufe, Termin, Zeitraum } from "../shared/types";
+import type { Auftrag, ModulZustand, Plan, Planung, Stufe, Termin, Zeitraum } from "../shared/types";
 import { addTage, alleEinheiten, isoHeute, parseIso, tageZwischen } from "../shared/logik";
+import { aenderungenBerechnen, aktiverPlan } from "../shared/aenderungen";
+export { aktiverPlan };
 
 /** Faktor auf den Themenaufwand je Selbsteinschätzung – identisch im Prompt (Abschnitt Pensum). */
 export const STUFEN_FAKTOR: Record<Stufe | "offen", number> = { nie: 1, unsicher: 0.75, mit_anleitung: 0.45, sicher: 0.15, offen: 1 };
@@ -18,9 +20,6 @@ export function einschaetzungStand(m: ModulZustand): string | undefined {
   return max;
 }
 
-export function aktiverPlan(m: ModulZustand): Plan | undefined {
-  return m.plaene.filter((p) => !p.archiviert).sort((a, b) => (b.erstellt ?? "").localeCompare(a.erstellt ?? ""))[0];
-}
 
 export interface Schritt {
   id: "material" | "analyse" | "rahmen" | "plan";
@@ -38,15 +37,17 @@ export function rueckstand(m: ModulZustand): number {
     .reduce((s, i) => s + (i.gesamt - i.erledigt), 0);
 }
 
-/** Grund, warum der Plan neu erstellt werden sollte – oder null */
+/** Grund, warum der Plan aktualisiert werden sollte – oder null. Nur echte Änderungen zählen
+ *  (ein erneut gespeicherter, aber gleicher Rahmen löst nichts aus). */
 export function planGrund(m: ModulZustand): string | null {
-  const plan = aktiverPlan(m);
-  if (!plan) return null;
-  const erstellt = (plan.erstellt ?? "").slice(0, 10);
-  if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) return "Dein Rahmen hat sich seit diesem Plan geändert";
-  if ((einschaetzungStand(m) ?? "") > (plan.basis?.einschaetzung ?? "9999")) return "Deine Selbsteinschätzung hat sich geändert";
-  if (m.modul?.analyse && erstellt && m.modul.analyse.stand > erstellt) return "Neues Material wurde analysiert";
-  const offen = rueckstand(m);
+  const a = aenderungenBerechnen(m, isoHeute());
+  if (!a) return null;
+  const mat = a.material.neu.length + a.material.geaendert.length;
+  if (a.rahmen.geaendert) return a.basis_bekannt && a.rahmen.details.length === 1 ? `Rahmen geändert: ${a.rahmen.details[0]}` : "Dein Rahmen hat sich seit diesem Plan geändert";
+  if (a.einschaetzung.length) return `Deine Selbsteinschätzung hat sich geändert (${a.einschaetzung.map((e) => e.thema).join(", ")})`;
+  if (mat) return `${mat} ${mat === 1 ? "neue oder geänderte Datei" : "neue oder geänderte Dateien"} seit diesem Plan`;
+  if (a.analyse_neuer) return "Neues Material wurde analysiert";
+  const offen = a.fortschritt.rueckstand.length;
   if (offen >= 6) return `${offen} Aufgaben im Rückstand – neu verteilen lohnt sich`;
   return null;
 }
@@ -61,7 +62,7 @@ export function materialNeu(m: ModulZustand): number {
   return vorher === undefined ? 0 : Math.max(0, m.materialDateien - vorher);
 }
 
-export function schritte(m: ModulZustand, laufend?: "vorbereiten" | "planen"): Schritt[] {
+export function schritte(m: ModulZustand, laufend?: Auftrag): Schritt[] {
   const themen = m.modul?.themen ?? [];
   const eingeschaetzt = themen.filter((t) => letzteStufe(m, t.id)).length;
   const plan = aktiverPlan(m);
@@ -96,9 +97,9 @@ export function schritte(m: ModulZustand, laufend?: "vorbereiten" | "planen"): S
     },
     {
       id: "plan",
-      titel: "Lernplan erstellen",
+      titel: plan ? "Lernplan" : "Lernplan erstellen",
       wer: "Claude",
-      status: laufend === "planen" ? "laeuft" : plan ? (grund ? "veraltet" : "fertig") : "offen",
+      status: laufend === "planen" || laufend === "aktualisieren" ? "laeuft" : plan ? (grund ? "veraltet" : "fertig") : "offen",
       text: plan ? (grund ?? `Version ${plan.version ?? 1}, ${plan.einheiten.length} Einheiten, erstellt ${(plan.erstellt ?? "").slice(0, 10).split("-").reverse().join(".")}`) : "Claude plant auf Basis deiner Angaben",
     },
   ];

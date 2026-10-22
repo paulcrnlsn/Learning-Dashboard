@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AppZustand, AufgabenStatus, DateiRef, Einstellungen, FortschrittOp, KursLink, Lauf, ModulZustand, Planung, Stufe } from "../shared/types";
+import type { Auftrag, AppZustand, AufgabenStatus, DateiRef, Einstellungen, FortschrittOp, KursLink, Lauf, ModulZustand, Planung, Stufe } from "../shared/types";
 import { wendeOpAn } from "../shared/ops";
 import { STANDARD_EINSTELLUNGEN } from "../shared/types";
 
@@ -43,7 +43,7 @@ interface StoreWert {
   speichereEinstellungen: (e: Einstellungen) => Promise<void>;
   speichereLinks: (modul: string, links: KursLink[]) => Promise<void>;
   ankiOeffnen: (modul: string) => Promise<void>;
-  starteLauf: (modul: string, auftrag: "vorbereiten" | "planen") => Promise<void>;
+  starteLauf: (modul: string, auftrag: Auftrag) => Promise<void>;
   stoppeLauf: (modul: string) => Promise<void>;
   fortsetzeLauf: (modul: string) => Promise<void>;
   verwerfeLauf: (modul: string) => Promise<void>;
@@ -83,7 +83,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         einstellungen: roh.einstellungen ?? STANDARD_EINSTELLUNGEN(),
         claude: roh.claude ?? { verfuegbar: false },
         laeufe: roh.laeufe ?? [],
-        module: roh.module.map((m) => ({ ...m, planung: m.planung ?? null, materialDateien: m.materialDateien ?? 0, materialPfade: m.materialPfade ?? [], inventar: m.inventar ?? null, links: m.links ?? [] })),
+        module: roh.module.map((m) => ({ ...m, planung: m.planung ?? null, materialDateien: m.materialDateien ?? 0, materialPfade: m.materialPfade ?? [], inventar: m.inventar ?? null, links: m.links ?? [], materialInfo: m.materialInfo ?? [], materialGleich: m.materialGleich ?? [], planBasis: m.planBasis ?? null })),
       };
       if (ausstehend.current === 0) setZustand(z);
       setLaeufe(z.laeufe ?? []);

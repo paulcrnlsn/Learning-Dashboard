@@ -4,7 +4,7 @@ import type { Lauf } from "../../shared/types";
 import { useStore } from "../store";
 import { Knopf } from "./ui";
 
-const AUFTRAG = { vorbereiten: "Analyse", planen: "Lernplan" };
+const AUFTRAG = { vorbereiten: "Analyse", planen: "Lernplan", aktualisieren: "Plan-Update" };
 
 export function LaufPanel({ lauf }: { lauf: Lauf }) {
   const { stoppeLauf, fortsetzeLauf, verwerfeLauf, zustand } = useStore();
