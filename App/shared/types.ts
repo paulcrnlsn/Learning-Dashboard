@@ -294,8 +294,21 @@ export interface ModulZustand {
   materialDateien: number;
   materialPfade: string[];
   inventar: Inventar | null;
+  /** Eigene Links zum Kurs (Moodle usw.), vom Dashboard in 00_Status/links.json */
+  links: KursLink[];
   hatLernprogramm: boolean;
   probleme: Problem[];
+}
+
+export interface KursLink {
+  titel: string;
+  url: string;
+}
+
+export interface KursLinks {
+  schema: "lerndashboard/links@1";
+  links: KursLink[];
+  aktualisiert?: string;
 }
 
 export interface LaufEreignis {

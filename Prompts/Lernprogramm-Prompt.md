@@ -143,6 +143,7 @@ Lerndashboard/
         │   ├── planung.json             ← Kontrakt (Dashboard, nur lesen)
         │   ├── STATUS.md                ← Weichen, Entscheidungen, Annahmen, Planstand, QS-Checkliste
         │   ├── CHANGELOG.md             ← datiert: was, wann, warum
+        │   ├── links.json               ← eigene Kurs-Links des Nutzers (Dashboard, nur lesen)
         │   └── laeufe/                  ← Protokolle der Dashboard-Läufe (nicht anfassen)
         ├── 01_Inventar/
         │   ├── inventar.json            ← Kontrakt (Claude): jede Datei aus Material/ mit Lesestatus (5.3)
@@ -168,7 +169,7 @@ Lerndashboard/
 
 **Regeln**
 1. **Stabile IDs:** Themen `T01…`, Aufgaben `AK-2023W-A3`, `UE-05-2b`, `TU-03-1`, `KGU-04-2`,
-   Anki-Karten `ANKI-T03-007`, Einheiten (5.2). Nie umnummerieren; Neues bekommt die nächste freie Nummer.
+   Anki-Karten `ANKI-T03-007` (in deck.txt mit Modul-Präfix, siehe 7.5), Einheiten (5.2). Nie umnummerieren; Neues bekommt die nächste freie Nummer.
 2. **Quellenpflicht** in Kompendium und Analysen: `[Skript S. 42]`, `[UE-05 Lsg. S. 3]`. Seiten in den
    JSON-Dateien sind **physische PDF-Seiten** (1 = erste Seite der Datei), nicht gedruckte Seitenzahlen.
 3. **Nichts stillschweigend überschreiben:** Vor jeder Änderung an einem Lieferobjekt alte Version nach
@@ -497,8 +498,17 @@ Alle Lernmaterialien entstehen in diesem Lauf in voller Qualität – jedes gena
   #html:true
   #guid column:1
   #tags column:4
+  #deck column:5
   ```
-  Spalten `ANKI-ID | Vorderseite | Rückseite | Tags`; MathJax `\( … \)`; Tags Themen-ID + Block.
+  Spalten `GUID | Vorderseite | Rückseite | Tags | Stapel`; MathJax `\( … \)`.
+  - **GUID = `<Modulordner>-ANKI-Txx-nnn`** (z. B. `TI-ANKI-T03-007`; Leer- und Sonderzeichen im
+    Ordnernamen → `_`). Anki erkennt Notizen sammlungsweit an der GUID: Ohne Modul-Präfix überschreibt
+    der Import eines Moduls die Karten eines anderen. Eine einmal vergebene GUID nie ändern – sonst
+    entstehen beim erneuten Import Duplikate.
+  - **Tags:** Modul-Präfix, Themen-ID, Block (z. B. `TI T03 BlockA`). **Stapel:** `Studium::<Modulordner>`.
+  - Jede Karte genau einmal; vor dem Schreiben auf doppelte GUIDs und doppelte Vorderseiten prüfen.
+  - Danach `node App/dist/lerndashboard.mjs anki Module/<X>` ausführen (ergänzt fehlende Präfixe,
+    meldet doppelte GUIDs).
   Umfang nach B2.
 - **Formelsammlung** (nur Profil „eigene FS"): `formelsammlung.md`, nach Klausurnutzen priorisiert,
   mit Platzschätzung für das erlaubte Format, plus Liste des bewusst Weggelassenen (→ Anki). Nur wenn
@@ -570,7 +580,7 @@ ein erneutes „Planen" braucht. Pläne nur nach Zustimmung ändern.
       `fortschritt.json` existieren weiterhin).
 - [ ] `strategie` enthält Pensum mit Rechnung, Reihenfolge, Termine, Prüfungstaktik, Annahmen.
 - [ ] `strategie` und `anhang` vorhanden; Markdown-Formeln stehen in `$…$`; keine Zweitfassung des Plans erzeugt; `.tmp/` aufgeräumt.
-- [ ] Anki ohne doppelte IDs.
+- [ ] Anki: GUIDs mit Modul-Präfix, keine doppelten GUIDs, `anki`-Befehl ohne Fehler.
 
 ---
 

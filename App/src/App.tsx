@@ -42,9 +42,7 @@ export function App() {
             Im Hintergrund läuft {zustand.version ? `Version ${zustand.version}` : "eine ältere Version"}, die Oberfläche ist Version {VERSION}. Führe{" "}
             <b className="text-text">Lerndashboard starten.command</b> aus – es beendet die alte Version und startet die neue.
           </p>
-          <button onClick={() => location.reload()} className="mt-4 h-9 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent">
-            Neu laden
-          </button>
+          <NeustartKnopf />
         </div>
       </div>
     );
@@ -201,5 +199,45 @@ function Seitenleiste() {
         {verbunden ? "Synchron mit Ordner" : "Verbinde …"}
       </div>
     </aside>
+  );
+}
+
+/** Startet den Hintergrunddienst neu (ab 2.6) und lädt, sobald die neue Version antwortet. */
+function NeustartKnopf() {
+  const [status, setStatus] = useState<"bereit" | "laeuft" | "fehler">("bereit");
+  const [meldung, setMeldung] = useState("");
+  const starten = async () => {
+    setStatus("laeuft");
+    try {
+      await api("/api/neustart", {});
+    } catch (e: any) {
+      setStatus("fehler");
+      setMeldung(/unbekannter Endpunkt/.test(e.message) ? "Die laufende Version kann sich noch nicht selbst neu starten – bitte einmal „Lerndashboard starten.command“ ausführen." : e.message);
+      return;
+    }
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        const v = await fetch("/api/version", { cache: "no-store" }).then((r) => r.json());
+        if (v.version === VERSION) return location.reload();
+      } catch {
+        /* Server startet gerade */
+      }
+    }
+    setStatus("fehler");
+    setMeldung("Der Server ist nicht wieder hochgekommen. Bitte „Lerndashboard starten.command“ ausführen.");
+  };
+  return (
+    <div className="mt-4">
+      <div className="flex gap-2">
+        <button onClick={starten} disabled={status === "laeuft"} className="h-9 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent disabled:opacity-50">
+          {status === "laeuft" ? "Startet neu …" : "Jetzt neu starten"}
+        </button>
+        <button onClick={() => location.reload()} className="h-9 rounded-lg px-3.5 text-sm text-text-2 hover:bg-hover hover:text-text">
+          Neu laden
+        </button>
+      </div>
+      {status === "fehler" ? <p className="mt-2 text-[0.82rem] text-bad">{meldung}</p> : null}
+    </div>
   );
 }

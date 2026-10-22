@@ -1,4 +1,4 @@
-import type { Modul, Plan, Fortschritt, Problem, Planung, Einstellungen, Zeitraum, Termin, Wochentag } from "./types";
+import type { Modul, Plan, Fortschritt, Problem, Planung, Einstellungen, Zeitraum, Termin, Wochentag, KursLink } from "./types";
 import { STANDARD_PLANUNG, STANDARD_EINSTELLUNGEN } from "./types";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -388,6 +388,25 @@ export function normalizeEinstellungen(v: any): Einstellungen {
     },
     ...(typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}),
   };
+}
+
+/** Nur http(s)-Adressen, damit kein javascript:- oder file:-Link im Dashboard landet */
+export function normalizeLinks(v: any): KursLink[] {
+  const roh = Array.isArray(v?.links) ? v.links : Array.isArray(v) ? v : [];
+  const out: KursLink[] = [];
+  for (const l of roh.slice(0, 20)) {
+    if (!l || typeof l.url !== "string") continue;
+    let u: URL;
+    try {
+      u = new URL(l.url.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") continue;
+    const titel = typeof l.titel === "string" && l.titel.trim() ? l.titel.trim().slice(0, 60) : u.hostname;
+    out.push({ titel, url: u.toString().slice(0, 1000) });
+  }
+  return out;
 }
 
 const EXTRAKTION = ["text", "ocr", "visuell", "teilweise", "nicht_lesbar", "ignoriert"];

@@ -36,6 +36,15 @@ Ohne solche Anlässe reicht etwa alle 3–4 Wochen ein Update, damit „schwer" 
 wiederholt werden. Claude schreibt dabei nur die Einheiten ab heute neu; Kompendium und Anki nur für
 Themen mit neuem Material.
 
+## Anki
+
+Jedes Modul hat ein Deck in `Lernprogramm/05_Anki/deck.txt`. In der Vorschau des Decks (Tab Material)
+öffnet **„In Anki importieren"** eine modulsichere Kopie direkt im Import-Dialog von Anki; das
+Download-Symbol daneben liefert dieselbe Datei. Die Datei legt jedes Modul in einen eigenen Stapel
+`Studium::<Modul>`, gibt jeder Karte eine modulweite ID (`TI-ANKI-T03-007`) und ein Modul-Tag. Beim
+erneuten Import nach einem Plan-Update aktualisiert Anki vorhandene Karten, statt Duplikate anzulegen.
+Prüfen bzw. reparieren: `node App/dist/lerndashboard.mjs anki [Module/<X>]`.
+
 ## Druckfassung
 
 Lernplan → „Als PDF drucken" erzeugt die Druckfassung direkt aus `lernplan.plan.json` (Strategie,
@@ -110,6 +119,7 @@ Lerndashboard/
 | `Lernprogramm/03_Plan/lernplan.plan.json` | Claude (Plan mit Strategie, Phasen, Einheiten) |
 | `Lernprogramm/00_Status/planung.json` | Dashboard (Rahmen aus dem Tab Planung) |
 | `Lernprogramm/06_Fortschritt/fortschritt.json` | Dashboard (Abhaken, Verschieben, Einschätzung) |
+| `Lernprogramm/00_Status/links.json` | Dashboard (eigene Kurs-Links, z. B. Moodle; Tab Material) |
 | `einstellungen.json` | Dashboard (Modellwahl, Projekt-Link) |
 
 Was wo gespeichert wird:
@@ -117,7 +127,8 @@ Was wo gespeichert wird:
 - **Abgehakt, Zeiten, Verschiebungen, Selbsteinschätzung, Kurs abgeschlossen** → `fortschritt.json` des Moduls.
 - **Wie du lernen willst** (Termine, Lerntage, Dauer, Sperrzeiten, Intensivphasen, Hilfsmittel, Hinweise) → `planung.json` des Moduls.
 - **Was Claude erzeugt** (Themen, Analyse, Plan, Kompendium …) → `modul.json`, `lernplan.plan.json` und die Dateien in `Lernprogramm/`.
-- Im Browser liegt nur die Wahl Hell/Dunkel. Alles andere ist im Ordner – sicherbar, versionierbar, und Claude liest es direkt.
+- **Eigene Links zum Kurs** (Moodle usw.) → `links.json` des Moduls; bewusst getrennt von `planung.json`, damit ein neuer Link kein Neuplanen auslöst.
+- Im Browser liegen nur Ansichtsvorlieben (Hell/Dunkel, Breite des Seitenfensters, Meilensteine auf/zu). Alles andere ist im Ordner – sicherbar, versionierbar, und Claude liest es direkt.
 
 Spezifikation: Prompt Abschnitt 5, Typen in `App/shared/types.ts`.
 Prüfen: `node App/dist/lerndashboard.mjs validate [Module/<X>]`.

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DateiEintrag, Einstellungen, Inventar, Modul, ModulZustand, Plan, Planung, Problem } from "../shared/types";
-import { normalizeEinstellungen, normalizeFortschritt, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
+import { normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
+import { ankiNormalisieren } from "../shared/anki";
 
 export const PFADE = {
   modul: "Lernprogramm/00_Status/modul.json",
@@ -11,6 +12,8 @@ export const PFADE = {
   planung: "Lernprogramm/00_Status/planung.json",
   inventar: "Lernprogramm/01_Inventar/inventar.json",
   laeufe: "Lernprogramm/00_Status/laeufe",
+  links: "Lernprogramm/00_Status/links.json",
+  anki: "Lernprogramm/05_Anki/deck.txt",
   material: "Material",
   einstellungen: "einstellungen.json", // relativ zur Wurzel
 };
@@ -150,6 +153,23 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
       if (!bekannt.has(p)) probleme.push({ datei: PFADE.inventar, meldung: `Datei fehlt im Inventar (noch nicht eingelesen): ${p}`, schwere: "warnung" });
   }
 
+  const lj = await leseJson(path.join(ordner, PFADE.links));
+  if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
+  const links = normalizeLinks(lj.daten);
+
+  try {
+    const anki = ankiNormalisieren(await fsp.readFile(path.join(ordner, PFADE.anki), "utf8"), id);
+    if (anki.ohnePraefix)
+      probleme.push({
+        datei: PFADE.anki,
+        meldung: `${anki.ohnePraefix} Karten-IDs ohne Modul-Präfix – beim Import würden Karten anderer Module überschrieben. Beheben: node App/dist/lerndashboard.mjs anki Module/${id}`,
+        schwere: "warnung",
+      });
+    if (anki.doppelt.length) probleme.push({ datei: PFADE.anki, meldung: `Doppelte Karten-IDs: ${anki.doppelt.slice(0, 5).join(", ")}`, schwere: "fehler" });
+  } catch {
+    /* kein Deck */
+  }
+
   const lp = path.join(ordner, "Lernprogramm");
   const hatLernprogramm = fs.existsSync(lp);
   const dokumenteGefunden = hatLernprogramm
@@ -172,6 +192,7 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     materialDateien,
     materialPfade,
     inventar,
+    links,
     hatLernprogramm,
     probleme,
   };

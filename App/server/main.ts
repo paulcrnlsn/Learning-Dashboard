@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import type { AppZustand, FortschrittOp } from "../shared/types";
 import { alleEinheiten, aufgabeMitKey } from "../shared/logik";
 import { dateibaum, scanAlles } from "./scan";
-import { dateiHochladen, einstellungenSpeichern, fortschrittAendern, modulAnlegen, planungSpeichern } from "./schreiben";
+import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
+import { ankiNormalisieren, ankiStapel } from "../shared/anki";
+import os from "node:os";
 import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder } from "./claude";
 
 import { VERSION } from "../shared/version";
@@ -30,6 +32,7 @@ const root = path.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_R
 const moduleDir = path.join(root, "Module");
 
 if (befehl === "validate") await validieren(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
+else if (befehl === "anki") await ankiBefehl(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "serve") await starten();
 else if (befehl === "version" || befehl === "--version") console.log(VERSION);
 else if (befehl === "help" || befehl === "--help") hilfe();
@@ -44,8 +47,27 @@ function hilfe() {
 
   node App/dist/lerndashboard.mjs serve [--port 4747] [--open] [--root <Ordner>]
   node App/dist/lerndashboard.mjs validate [Modulname|Modulpfad ...]
+  node App/dist/lerndashboard.mjs anki [Modulname|Modulpfad ...]   Anki-Deck modulsicher machen
 
   Standard-Wurzel: Ordner über App/ (enthält Module/).`);
+}
+
+async function ankiBefehl(ziele: string[]) {
+  const ids = (ziele.length ? ziele.map((t) => t.replace(/\/$/, "").split("/").pop()!) : fs.readdirSync(moduleDir)).filter((id) =>
+    fs.existsSync(path.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt")),
+  );
+  if (!ids.length) {
+    console.error("Kein Anki-Deck gefunden (Lernprogramm/05_Anki/deck.txt).");
+    process.exit(ziele.length ? 2 : 0);
+  }
+  let fehler = 0;
+  for (const id of ids) {
+    const r = await ankiReparieren(path.join(moduleDir, id), id);
+    fehler += r.doppelt.length;
+    console.log(`${r.doppelt.length ? "✗" : "✓"} ${id}: ${r.karten} Karten, ${r.geaendert ? `angepasst (${r.ohnePraefix} IDs mit Präfix versehen, Stapel ${ankiStapel(id)}), alte Fassung in 99_Archiv` : "schon in Ordnung"}`);
+    if (r.doppelt.length) console.log(`   FEHLER doppelte Karten-IDs: ${r.doppelt.join(", ")}`);
+  }
+  process.exit(fehler ? 1 : 0);
 }
 
 async function validieren(ziele: string[]) {
@@ -185,6 +207,22 @@ async function starten() {
         return res.end(ics(zustand, u.searchParams.get("modul")));
       }
 
+      // Anki-Deck immer modulsicher ausliefern – auch wenn deck.txt selbst (noch) nicht normalisiert ist
+      if (p === "/api/anki" && req.method === "GET") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        const id = path.basename(o);
+        const roh = await fsp.readFile(path.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+          throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
+        });
+        const name = `${id}-Anki.txt`;
+        res.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${name.replace(/[^\w.-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+          "Cache-Control": "no-store",
+        });
+        return res.end(ankiNormalisieren(roh, id).text);
+      }
+
       if (p === "/api/hochladen" && req.method === "PUT") {
         const o = modulOrdner(u.searchParams.get("modul"));
         const pfad = await dateiHochladen(o, String(u.searchParams.get("pfad") ?? ""), req);
@@ -213,6 +251,31 @@ async function starten() {
           if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], planung: pl };
           meldeZustand();
           return senden(res, 200, { ok: true, planung: pl });
+        }
+        if (p === "/api/links") {
+          const o = modulOrdner(body.modul);
+          const links = await linksSpeichern(o, body.links);
+          const idx = zustand.module.findIndex((m) => m.ordner === o);
+          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], links };
+          meldeZustand();
+          return senden(res, 200, { ok: true, links });
+        }
+        if (p === "/api/anki-oeffnen") {
+          // Normalisierte Kopie in einen temporären Ordner schreiben und mit Anki öffnen → Import-Dialog
+          const o = modulOrdner(body.modul);
+          const id = path.basename(o);
+          if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
+          const roh = await fsp.readFile(path.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+            throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
+          });
+          const dir = path.join(os.tmpdir(), "Lerndashboard-Anki");
+          await fsp.mkdir(dir, { recursive: true });
+          const datei = path.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
+          await fsp.writeFile(datei, ankiNormalisieren(roh, id).text, "utf8");
+          await new Promise<void>((ok, nein) =>
+            execFile("open", ["-a", "Anki", datei], (err) => (err ? nein(httpFehler(404, "Anki wurde nicht gefunden. Lade die Datei herunter und importiere sie in Anki über Datei → Importieren.")) : ok())),
+          );
+          return senden(res, 200, { ok: true });
         }
         if (p === "/api/einstellungen") {
           zustand.einstellungen = await einstellungenSpeichern(root, body.einstellungen);
@@ -270,6 +333,14 @@ async function starten() {
               execFile("/bin/bash", [path.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
             } else process.exit(0);
           }, 200);
+          return;
+        }
+        if (p === "/api/neustart") {
+          // Nur als launchd-Dienst: Exit-Code ≠ 0 → KeepAlive startet den Server mit dem aktuellen Build neu
+          if (process.env.LERNDASHBOARD_DIENST !== "1") throw httpFehler(409, "Läuft nicht als Hintergrunddienst – bitte „Lerndashboard starten.command“ ausführen.");
+          senden(res, 200, { ok: true });
+          alleAbbrechen();
+          setTimeout(() => process.exit(75), 300);
           return;
         }
         if (p === "/api/url-oeffnen") {

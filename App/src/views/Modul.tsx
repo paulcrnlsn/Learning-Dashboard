@@ -91,7 +91,7 @@ export function ModulAnsicht({ id, tab, planId }: { id: string; tab: string; pla
               <CheckCircle2 size={14} /> Kurs abschließen
             </button>
           )}
-          {(m.modul?.links ?? []).map((l) => (
+          {[...m.links, ...(m.modul?.links ?? []).filter((l) => !m.links.some((x) => x.url === l.url))].map((l) => (
             <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-text">
               <Link2 size={14} /> {l.titel}
             </a>

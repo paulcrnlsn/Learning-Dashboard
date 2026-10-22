@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { AppWindow, ExternalLink, FolderSearch, Printer, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppWindow, Download, ExternalLink, FolderSearch, Layers, Maximize2, Minimize2, Printer, X } from "lucide-react";
 import { dateiUrl, hrefFuer, useStore, type ViewerEintrag } from "../store";
 import { Markdown } from "./Markdown";
 
@@ -7,8 +7,82 @@ const endung = (p: string) => p.slice(p.lastIndexOf(".") + 1).toLowerCase();
 const TEXT = ["md", "txt", "tex", "csv", "json", "py", "m", "log"];
 const BILD = ["png", "jpg", "jpeg", "gif", "svg", "webp"];
 
+/* ---------- Breite des Seitenfensters: ziehbar, pro Browser gemerkt ---------- */
+const BREITE_KEY = "lerndashboard.viewerBreite";
+const MIN_BREITE = 380;
+const RAND = 48; // links bleibt immer ein Streifen der App sichtbar (zum Schließen per Klick)
+const maxBreite = () => Math.max(MIN_BREITE, window.innerWidth - RAND);
+const standardBreite = () => Math.min(1100, Math.round(window.innerWidth * 0.64));
+const begrenzt = (b: number) => Math.round(Math.min(maxBreite(), Math.max(MIN_BREITE, b)));
+function gemerkteBreite(): number | null {
+  try {
+    const n = Number(localStorage.getItem(BREITE_KEY));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+function merkeBreite(b: number | null) {
+  try {
+    if (b === null) localStorage.removeItem(BREITE_KEY);
+    else localStorage.setItem(BREITE_KEY, String(Math.round(b)));
+  } catch {
+    /* privates Fenster o. Ä. – dann eben nicht gemerkt */
+  }
+}
+
+function useViewerBreite() {
+  const [breite, setBreite] = useState<number>(() => begrenzt(gemerkteBreite() ?? standardBreite()));
+  const [ziehen, setZiehen] = useState(false);
+  const [, neu] = useState(0);
+  const start = useRef<{ x: number; b: number } | null>(null);
+  useEffect(() => {
+    const f = () => neu((n) => n + 1); // bei Fenstergröße neu begrenzen
+    window.addEventListener("resize", f);
+    return () => window.removeEventListener("resize", f);
+  }, []);
+  const setzen = useCallback((b: number) => {
+    const x = begrenzt(b);
+    setBreite(x);
+    merkeBreite(x);
+  }, []);
+  const griff = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      start.current = { x: e.clientX, b: breite };
+      setZiehen(true);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!start.current) return;
+      setBreite(begrenzt(start.current.b + (start.current.x - e.clientX)));
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!start.current) return;
+      start.current = null;
+      setZiehen(false);
+      setzen(breite);
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    },
+    onDoubleClick: () => {
+      merkeBreite(null);
+      setBreite(begrenzt(standardBreite()));
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "ArrowLeft") setzen(breite + 60);
+      else if (e.key === "ArrowRight") setzen(breite - 60);
+      else return;
+      e.preventDefault();
+    },
+  };
+  const voll = breite >= maxBreite() - 1;
+  return { breite: begrenzt(breite), ziehen, griff, voll, umschalten: () => setzen(voll ? standardBreite() : maxBreite()) };
+}
+
 export function Viewer() {
-  const { viewer, viewerIndex, setViewerIndex, schliesseViewer, zustand, oeffneIn } = useStore();
+  const { viewer, viewerIndex, setViewerIndex, schliesseViewer, zustand, oeffneIn, ankiOeffnen } = useStore();
+  const { breite, ziehen, griff, voll, umschalten } = useViewerBreite();
   useEffect(() => {
     const f = (e: KeyboardEvent) => e.key === "Escape" && schliesseViewer();
     window.addEventListener("keydown", f);
@@ -20,11 +94,24 @@ export function Viewer() {
   const mac = zustand?.plattform === "darwin";
   const ext = endung(e.pfad);
   const ikon = "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm text-text-2 hover:bg-hover hover:text-text";
+  const istAnki = /^Lernprogramm\/05_Anki\/[^/]+\.txt$/.test(e.pfad);
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" role="dialog" aria-label={`Vorschau ${name}`}>
+    <div className={`fixed inset-0 z-40 flex justify-end ${ziehen ? "cursor-col-resize select-none" : ""}`} role="dialog" aria-label={`Vorschau ${name}`}>
       <button className="absolute inset-0 cursor-default bg-black/45" aria-label="Vorschau schließen" onClick={schliesseViewer} />
-      <section className="drawer-in relative flex h-full w-full max-w-[min(1100px,100vw)] flex-col border-l border-line bg-panel shadow-2xl md:w-[64vw]">
+      <section className="drawer-in relative flex h-full w-full flex-col border-l border-line bg-panel shadow-2xl md:w-[var(--viewer-breite)]" style={{ "--viewer-breite": `${breite}px` } as React.CSSProperties}>
+        <div
+          {...griff}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Breite ändern (ziehen, Pfeiltasten; Doppelklick setzt zurück)"
+          title="Ziehen zum Ändern der Breite, Doppelklick setzt zurück"
+          tabIndex={0}
+          className="group absolute inset-y-0 -left-1.5 z-10 hidden w-3 cursor-col-resize touch-none outline-none md:block"
+        >
+          <span className={`absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors ${ziehen ? "bg-accent" : "bg-transparent group-hover:bg-line-2 group-focus-visible:bg-accent"}`} />
+          <span className={`absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${ziehen ? "bg-accent" : "bg-line-2 group-hover:bg-text-3"}`} />
+        </div>
         <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
           {viewer.length > 1 ? (
             <div className="flex rounded-lg border border-line-2 bg-panel-2 p-0.5" role="tablist">
@@ -49,7 +136,18 @@ export function Viewer() {
             <div className="truncate text-xs text-text-3">{e.pfad}</div>
           </div>
           <div className="flex items-center gap-0.5">
-            {mac ? (
+            {istAnki ? (
+              <>
+                {mac ? (
+                  <button className={ikon} onClick={() => ankiOeffnen(e.modul)} title="Modulsichere Kopie mit Anki öffnen (Import-Dialog)">
+                    <Layers size={16} /> <span className="hidden sm:inline">In Anki importieren</span>
+                  </button>
+                ) : null}
+                <a className={ikon} href={`/api/anki?modul=${encodeURIComponent(e.modul)}`} title="Modulsichere Importdatei herunterladen" aria-label="Für Anki herunterladen">
+                  <Download size={16} />
+                </a>
+              </>
+            ) : mac ? (
               <button className={ikon} onClick={() => oeffneIn(e.modul, e.pfad, ext === "pdf" ? "vorschau" : "standard")} title={ext === "pdf" ? "In Vorschau öffnen" : "Mit Standard-App öffnen"}>
                 <AppWindow size={16} /> <span className="hidden sm:inline">{ext === "pdf" ? "Vorschau" : "Öffnen"}</span>
               </button>
@@ -67,12 +165,15 @@ export function Viewer() {
             <a className={ikon} href={dateiUrl(e.modul, e.pfad, e.seite)} target="_blank" rel="noreferrer" title="In neuem Tab öffnen" aria-label="In neuem Tab öffnen">
               <ExternalLink size={16} />
             </a>
+            <button className={`${ikon} hidden md:inline-flex`} onClick={umschalten} title={voll ? "Normale Breite" : "Volle Breite"} aria-label={voll ? "Normale Breite" : "Volle Breite"}>
+              {voll ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
             <button className={ikon} onClick={schliesseViewer} title="Schließen (Esc)" aria-label="Schließen">
               <X size={18} />
             </button>
           </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className={`min-h-0 flex-1 overflow-auto ${ziehen ? "pointer-events-none" : ""}`}>
           <Inhalt key={`${e.modul}/${e.pfad}#${e.seite ?? ""}`} e={e} />
         </div>
       </section>

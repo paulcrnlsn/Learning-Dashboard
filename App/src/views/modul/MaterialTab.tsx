@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, File, FileText, Folder, FolderOpen, ScanText, Search, TriangleAlert } from "lucide-react";
-import type { DateiEintrag, InventarEintrag, ModulZustand } from "../../../shared/types";
+import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, File, FileText, Folder, FolderOpen, Link2, Plus, ScanText, Search, Trash2, TriangleAlert } from "lucide-react";
+import type { DateiEintrag, InventarEintrag, KursLink, ModulZustand } from "../../../shared/types";
 import { api, useStore } from "../../store";
 import { groesse } from "../../format";
 import { OrdnerDrop } from "../../components/OrdnerDrop";
@@ -25,6 +25,8 @@ export function MaterialTab({ m }: { m: ModulZustand }) {
 
   return (
     <div className="flex flex-col gap-9">
+      <KursLinks m={m} />
+
       {kuratiert.length || weitere.length ? (
         <section>
           <h2 className="mb-3 text-base font-semibold">Von Claude erstellt</h2>
@@ -212,6 +214,82 @@ function EinleseBericht({ m, onDatei }: { m: ModulZustand; onDatei: (p: string) 
           <p className="mt-2 text-[0.84rem] text-text-3">Alle Dateien sind eingelesen. Die Zahl je Datei im Baum unten zeigt, wie viele Aufgaben Claude daraus ins Register übernommen hat.</p>
         )}
       </div>
+    </section>
+  );
+}
+
+/** Eigene Links zum Kurs (Moodle, Videoaufzeichnung …) – erscheinen auch im Kurskopf. */
+function KursLinks({ m }: { m: ModulZustand }) {
+  const { speichereLinks } = useStore();
+  const [titel, setTitel] = useState("");
+  const [url, setUrl] = useState("");
+  const [fehler, setFehler] = useState<string | null>(null);
+  const [formOffen, setFormOffen] = useState(false);
+
+  const hinzufuegen = (e: React.FormEvent) => {
+    e.preventDefault();
+    let u: URL;
+    try {
+      u = new URL(/^[a-z]+:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`);
+      if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error();
+    } catch {
+      setFehler("Bitte eine vollständige Adresse eingeben, z. B. https://moodle.rwth-aachen.de/course/view.php?id=…");
+      return;
+    }
+    const neu: KursLink = { titel: titel.trim() || (/moodle/i.test(u.hostname) ? "Moodle" : u.hostname), url: u.toString() };
+    speichereLinks(m.id, [...m.links.filter((l) => l.url !== neu.url), neu]);
+    setTitel("");
+    setUrl("");
+    setFehler(null);
+    setFormOffen(false);
+  };
+
+  const feld = "h-9 rounded-lg border border-line-2 bg-panel-2 px-3 text-sm outline-none placeholder:text-text-3 focus:border-accent";
+  return (
+    <section>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">Links zum Kurs</h2>
+        {!formOffen ? (
+          <button onClick={() => setFormOffen(true)} className="inline-flex items-center gap-1.5 text-[0.84rem] text-text-2 hover:text-text">
+            <Plus size={15} /> Link hinzufügen
+          </button>
+        ) : null}
+      </div>
+      {m.links.length ? (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel">
+          {m.links.map((l) => (
+            <li key={l.url} className="group flex items-center gap-3 px-4 py-2">
+              <Link2 size={14} className="shrink-0 text-text-3" />
+              <a href={l.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-[0.88rem] hover:text-accent">
+                {l.titel} <span className="text-[0.78rem] text-text-3">{l.url.replace(/^https?:\/\//, "")}</span>
+              </a>
+              <button
+                onClick={() => speichereLinks(m.id, m.links.filter((x) => x.url !== l.url))}
+                className="rounded-md p-1 text-text-3 opacity-0 hover:bg-hover hover:text-bad focus-visible:opacity-100 group-hover:opacity-100"
+                title="Link entfernen"
+                aria-label={`${l.titel} entfernen`}
+              >
+                <Trash2 size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : !formOffen ? (
+        <p className="text-[0.84rem] text-text-3">Noch keine Links. Lege z. B. den Moodle-Kurs ab, er erscheint dann oben im Kurskopf.</p>
+      ) : null}
+      {formOffen ? (
+        <form onSubmit={hinzufuegen} className="mt-3 flex flex-wrap items-start gap-2">
+          <input value={titel} onChange={(e) => setTitel(e.target.value)} placeholder="Titel (z. B. Moodle)" className={`${feld} w-44`} />
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://moodle.rwth-aachen.de/…" className={`${feld} min-w-0 flex-1`} autoFocus />
+          <button type="submit" className="h-9 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent hover:brightness-110 disabled:opacity-40" disabled={!url.trim()}>
+            Hinzufügen
+          </button>
+          <button type="button" onClick={() => { setFormOffen(false); setFehler(null); }} className="h-9 rounded-lg px-3 text-sm text-text-2 hover:bg-hover hover:text-text">
+            Abbrechen
+          </button>
+          {fehler ? <p className="w-full text-[0.8rem] text-bad">{fehler}</p> : null}
+        </form>
+      ) : null}
     </section>
   );
 }

@@ -466,6 +466,23 @@ function normalizeEinstellungen(v) {
     ...typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}
   };
 }
+function normalizeLinks(v) {
+  const roh = Array.isArray(v?.links) ? v.links : Array.isArray(v) ? v : [];
+  const out = [];
+  for (const l of roh.slice(0, 20)) {
+    if (!l || typeof l.url !== "string") continue;
+    let u;
+    try {
+      u = new URL(l.url.trim());
+    } catch {
+      continue;
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") continue;
+    const titel = typeof l.titel === "string" && l.titel.trim() ? l.titel.trim().slice(0, 60) : u.hostname;
+    out.push({ titel, url: u.toString().slice(0, 1e3) });
+  }
+  return out;
+}
 var EXTRAKTION = ["text", "ocr", "visuell", "teilweise", "nicht_lesbar", "ignoriert"];
 function validateInventar(v, datei, dateiExistiert) {
   const s = new Sammler(datei);
@@ -489,6 +506,81 @@ function validateInventar(v, datei, dateiExistiert) {
   return s.probleme;
 }
 
+// shared/anki.ts
+var ANKI_STAPEL_WURZEL = "Studium";
+var ankiPraefix = (modulId) => modulId.normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "") || "Modul";
+var ankiStapel = (modulId) => `${ANKI_STAPEL_WURZEL}::${modulId.replace(/::/g, " ").trim()}`;
+var TRENNER = { tab: "	", comma: ",", semicolon: ";", pipe: "|", space: " ", colon: ":" };
+function ankiNormalisieren(eingabe, modulId) {
+  const zeilen = eingabe.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
+  const kopf = /* @__PURE__ */ new Map();
+  let i = 0;
+  for (; i < zeilen.length && zeilen[i].startsWith("#"); i++) {
+    const m = /^#([^:]+):(.*)$/.exec(zeilen[i]);
+    if (m) kopf.set(m[1].trim().toLowerCase(), m[2].trim());
+  }
+  const sepRoh = kopf.get("separator") ?? "tab";
+  const sep = TRENNER[sepRoh.toLowerCase()] ?? sepRoh;
+  const spalte = (k) => {
+    const n = Number(kopf.get(k));
+    return Number.isInteger(n) && n > 0 ? n - 1 : -1;
+  };
+  let reihen = zeilen.slice(i).filter((z) => z.trim() !== "").map((z) => z.split(sep));
+  let guidS = spalte("guid column");
+  let tagsS = spalte("tags column");
+  let deckS = spalte("deck column");
+  if (guidS === -1) {
+    reihen = reihen.map((r) => ["", ...r]);
+    guidS = 0;
+    if (tagsS !== -1) tagsS++;
+    if (deckS !== -1) deckS++;
+  }
+  let breite = Math.max(guidS + 1, ...reihen.map((r) => r.length), 0);
+  if (tagsS === -1) tagsS = breite++;
+  if (deckS === -1) deckS = breite++;
+  breite = Math.max(breite, tagsS + 1, deckS + 1);
+  const praefix = ankiPraefix(modulId);
+  const stapel = ankiStapel(modulId);
+  const gesehen = /* @__PURE__ */ new Map();
+  let ohnePraefix = 0;
+  for (const r of reihen) {
+    while (r.length < breite) r.push("");
+    let guid = r[guidS].trim();
+    if (!guid) guid = `KARTE-${hash(r.filter((_, k) => k !== guidS && k !== tagsS && k !== deckS).join(""))}`;
+    if (!guid.startsWith(praefix + "-")) {
+      ohnePraefix++;
+      guid = `${praefix}-${guid}`;
+    }
+    r[guidS] = guid;
+    gesehen.set(guid, (gesehen.get(guid) ?? 0) + 1);
+    const tags = r[tagsS].split(/\s+/).filter(Boolean);
+    if (!tags.includes(praefix)) tags.unshift(praefix);
+    r[tagsS] = tags.join(" ");
+    r[deckS] = stapel;
+  }
+  const kopfAus = [
+    "#separator:tab",
+    `#html:${kopf.get("html") ?? "true"}`,
+    ...kopf.has("notetype") ? [`#notetype:${kopf.get("notetype")}`] : [],
+    `#guid column:${guidS + 1}`,
+    `#tags column:${tagsS + 1}`,
+    `#deck column:${deckS + 1}`
+  ];
+  const text = [...kopfAus, ...reihen.map((r) => r.map((f) => f.replace(/[\t\n]/g, " ")).join("	"))].join("\n") + "\n";
+  return {
+    text,
+    karten: reihen.length,
+    geaendert: text !== eingabe,
+    doppelt: [...gesehen].filter(([, n]) => n > 1).map(([g]) => g),
+    ohnePraefix
+  };
+}
+function hash(s) {
+  let h = 2166136261;
+  for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619);
+  return (h >>> 0).toString(36);
+}
+
 // server/scan.ts
 var PFADE = {
   modul: "Lernprogramm/00_Status/modul.json",
@@ -497,6 +589,8 @@ var PFADE = {
   planung: "Lernprogramm/00_Status/planung.json",
   inventar: "Lernprogramm/01_Inventar/inventar.json",
   laeufe: "Lernprogramm/00_Status/laeufe",
+  links: "Lernprogramm/00_Status/links.json",
+  anki: "Lernprogramm/05_Anki/deck.txt",
   material: "Material",
   einstellungen: "einstellungen.json"
   // relativ zur Wurzel
@@ -614,6 +708,20 @@ async function scanModul(moduleDir2, id) {
     for (const p of materialPfade)
       if (!bekannt.has(p)) probleme.push({ datei: PFADE.inventar, meldung: `Datei fehlt im Inventar (noch nicht eingelesen): ${p}`, schwere: "warnung" });
   }
+  const lj = await leseJson(path.join(ordner, PFADE.links));
+  if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
+  const links = normalizeLinks(lj.daten);
+  try {
+    const anki = ankiNormalisieren(await fsp.readFile(path.join(ordner, PFADE.anki), "utf8"), id);
+    if (anki.ohnePraefix)
+      probleme.push({
+        datei: PFADE.anki,
+        meldung: `${anki.ohnePraefix} Karten-IDs ohne Modul-Pr\xE4fix \u2013 beim Import w\xFCrden Karten anderer Module \xFCberschrieben. Beheben: node App/dist/lerndashboard.mjs anki Module/${id}`,
+        schwere: "warnung"
+      });
+    if (anki.doppelt.length) probleme.push({ datei: PFADE.anki, meldung: `Doppelte Karten-IDs: ${anki.doppelt.slice(0, 5).join(", ")}`, schwere: "fehler" });
+  } catch {
+  }
   const lp = path.join(ordner, "Lernprogramm");
   const hatLernprogramm = fs.existsSync(lp);
   const dokumenteGefunden = hatLernprogramm ? flach(
@@ -633,6 +741,7 @@ async function scanModul(moduleDir2, id) {
     materialDateien,
     materialPfade,
     inventar,
+    links,
     hatLernprogramm,
     probleme
   };
@@ -779,6 +888,31 @@ async function planungSpeichern(modulOrdner, roh) {
     return p;
   });
 }
+async function linksSpeichern(modulOrdner, roh) {
+  const datei = path2.join(modulOrdner, PFADE.links);
+  return seriell(datei, async () => {
+    const links = normalizeLinks(roh);
+    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return links;
+  });
+}
+async function ankiReparieren(modulOrdner, modulId) {
+  const datei = path2.join(modulOrdner, PFADE.anki);
+  return seriell(datei, async () => {
+    const roh = await fsp2.readFile(datei, "utf8");
+    const e = ankiNormalisieren(roh, modulId);
+    if (e.geaendert) {
+      const archiv = path2.join(modulOrdner, "Lernprogramm", "99_Archiv");
+      await fsp2.mkdir(archiv, { recursive: true });
+      let ziel = path2.join(archiv, `deck_${heute()}.txt`);
+      for (let n = 2; fs2.existsSync(ziel); n++) ziel = path2.join(archiv, `deck_${heute()}_${n}.txt`);
+      await fsp2.copyFile(datei, ziel);
+      await atomarSchreiben(datei, e.text);
+    }
+    return { geaendert: e.geaendert, karten: e.karten, ohnePraefix: e.ohnePraefix, doppelt: e.doppelt };
+  });
+}
 async function einstellungenSpeichern(root2, roh) {
   const datei = path2.join(root2, PFADE.einstellungen);
   return seriell(datei, async () => {
@@ -824,6 +958,9 @@ async function dateiHochladen(modulOrdner, rel, req) {
   }
   return path2.relative(modulOrdner, ziel).split(path2.sep).join("/");
 }
+
+// server/main.ts
+import os2 from "node:os";
 
 // server/claude.ts
 import fs3 from "node:fs";
@@ -1241,7 +1378,7 @@ function alleAbbrechen() {
 }
 
 // shared/version.ts
-var VERSION = "2.5.0";
+var VERSION = "2.6.0";
 
 // server/main.ts
 var hier = path4.dirname(fileURLToPath(import.meta.url));
@@ -1257,6 +1394,7 @@ var befehl = args[0] && (!args[0].startsWith("-") || ["--version", "--help"].inc
 var root = path4.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path4.resolve(appDir, ".."));
 var moduleDir = path4.join(root, "Module");
 if (befehl === "validate") await validieren(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
+else if (befehl === "anki") await ankiBefehl(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "serve") await starten();
 else if (befehl === "version" || befehl === "--version") console.log(VERSION);
 else if (befehl === "help" || befehl === "--help") hilfe();
@@ -1270,8 +1408,26 @@ function hilfe() {
 
   node App/dist/lerndashboard.mjs serve [--port 4747] [--open] [--root <Ordner>]
   node App/dist/lerndashboard.mjs validate [Modulname|Modulpfad ...]
+  node App/dist/lerndashboard.mjs anki [Modulname|Modulpfad ...]   Anki-Deck modulsicher machen
 
   Standard-Wurzel: Ordner \xFCber App/ (enth\xE4lt Module/).`);
+}
+async function ankiBefehl(ziele) {
+  const ids = (ziele.length ? ziele.map((t) => t.replace(/\/$/, "").split("/").pop()) : fs4.readdirSync(moduleDir)).filter(
+    (id) => fs4.existsSync(path4.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt"))
+  );
+  if (!ids.length) {
+    console.error("Kein Anki-Deck gefunden (Lernprogramm/05_Anki/deck.txt).");
+    process.exit(ziele.length ? 2 : 0);
+  }
+  let fehler = 0;
+  for (const id of ids) {
+    const r = await ankiReparieren(path4.join(moduleDir, id), id);
+    fehler += r.doppelt.length;
+    console.log(`${r.doppelt.length ? "\u2717" : "\u2713"} ${id}: ${r.karten} Karten, ${r.geaendert ? `angepasst (${r.ohnePraefix} IDs mit Pr\xE4fix versehen, Stapel ${ankiStapel(id)}), alte Fassung in 99_Archiv` : "schon in Ordnung"}`);
+    if (r.doppelt.length) console.log(`   FEHLER doppelte Karten-IDs: ${r.doppelt.join(", ")}`);
+  }
+  process.exit(fehler ? 1 : 0);
 }
 async function validieren(ziele) {
   const z = await scanAlles(root, moduleDir);
@@ -1403,6 +1559,20 @@ data: ${stand}
         res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache" });
         return res.end(ics(zustand, u.searchParams.get("modul")));
       }
+      if (p === "/api/anki" && req.method === "GET") {
+        const o = modulOrdner(u.searchParams.get("modul"));
+        const id = path4.basename(o);
+        const roh = await fsp4.readFile(path4.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+          throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
+        });
+        const name = `${id}-Anki.txt`;
+        res.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${name.replace(/[^\w.-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+          "Cache-Control": "no-store"
+        });
+        return res.end(ankiNormalisieren(roh, id).text);
+      }
       if (p === "/api/hochladen" && req.method === "PUT") {
         const o = modulOrdner(u.searchParams.get("modul"));
         const pfad = await dateiHochladen(o, String(u.searchParams.get("pfad") ?? ""), req);
@@ -1430,6 +1600,30 @@ data: ${stand}
           if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], planung: pl };
           meldeZustand();
           return senden(res, 200, { ok: true, planung: pl });
+        }
+        if (p === "/api/links") {
+          const o = modulOrdner(body.modul);
+          const links = await linksSpeichern(o, body.links);
+          const idx = zustand.module.findIndex((m) => m.ordner === o);
+          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], links };
+          meldeZustand();
+          return senden(res, 200, { ok: true, links });
+        }
+        if (p === "/api/anki-oeffnen") {
+          const o = modulOrdner(body.modul);
+          const id = path4.basename(o);
+          if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
+          const roh = await fsp4.readFile(path4.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+            throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
+          });
+          const dir = path4.join(os2.tmpdir(), "Lerndashboard-Anki");
+          await fsp4.mkdir(dir, { recursive: true });
+          const datei2 = path4.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
+          await fsp4.writeFile(datei2, ankiNormalisieren(roh, id).text, "utf8");
+          await new Promise(
+            (ok, nein) => execFile2("open", ["-a", "Anki", datei2], (err) => err ? nein(httpFehler(404, "Anki wurde nicht gefunden. Lade die Datei herunter und importiere sie in Anki \xFCber Datei \u2192 Importieren.")) : ok())
+          );
+          return senden(res, 200, { ok: true });
         }
         if (p === "/api/einstellungen") {
           zustand.einstellungen = await einstellungenSpeichern(root, body.einstellungen);
@@ -1486,6 +1680,13 @@ data: ${stand}
               execFile2("/bin/bash", [path4.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
             } else process.exit(0);
           }, 200);
+          return;
+        }
+        if (p === "/api/neustart") {
+          if (process.env.LERNDASHBOARD_DIENST !== "1") throw httpFehler(409, "L\xE4uft nicht als Hintergrunddienst \u2013 bitte \u201ELerndashboard starten.command\u201C ausf\xFChren.");
+          senden(res, 200, { ok: true });
+          alleAbbrechen();
+          setTimeout(() => process.exit(75), 300);
           return;
         }
         if (p === "/api/url-oeffnen") {

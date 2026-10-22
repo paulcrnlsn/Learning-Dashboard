@@ -151,36 +151,75 @@ export function PlanTab({ m, infos, planId, farbe }: { m: ModulZustand; infos: E
   );
 }
 
+const MS_KEY = "lerndashboard.meilensteineOffen";
+function leseOffen(): boolean {
+  try {
+    return localStorage.getItem(MS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Standardmäßig eingeklappt: Kopfzeile zeigt nur den nächsten Meilenstein. */
 function Meilensteine({ plan, m }: { plan: Plan; m: ModulZustand }) {
   const heute = isoHeute();
+  const [offen, setOffen] = useState(leseOffen);
+  const alle = [...plan.meilensteine!].sort((a, b) => a.datum.localeCompare(b.datum));
+  const naechster = alle.find((ms) => ms.datum >= heute);
+  const erreicht = alle.filter((ms) => ms.datum < heute).length;
+  const umschalten = () => {
+    setOffen((o) => {
+      try {
+        localStorage.setItem(MS_KEY, o ? "0" : "1");
+      } catch {
+        /* egal */
+      }
+      return !o;
+    });
+  };
   return (
     <section>
-      <h3 className="mb-2.5 text-sm font-medium text-text-2">Meilensteine</h3>
-      <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel">
-        {plan.meilensteine!.map((ms) => {
-          const vorbei = ms.datum < heute;
-          return (
-            <li key={ms.id} className="flex items-start gap-3 px-4 py-2.5">
-              <Flag size={14} className={`mt-1 shrink-0 ${vorbei ? "text-text-3" : "text-accent"}`} />
-              <div className="min-w-0 flex-1">
-                <div className={vorbei ? "text-text-3" : "text-text"}>{ms.titel}</div>
-                {ms.kriterium ? <div className="text-[0.8rem] text-text-3">{ms.kriterium}</div> : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {(ms.themen ?? []).map((t) => {
-                  const s = m.fortschritt.themen[t]?.at(-1)?.stufe;
-                  return (
-                    <span key={t} className="rounded-md bg-panel-2 px-1.5 py-0.5 text-[0.72rem] text-text-2" title={s ? STUFE_LABEL[s] : "nicht eingeschätzt"}>
-                      {t}
-                    </span>
-                  );
-                })}
-                <span className="tabular w-16 text-right text-[0.82rem] text-text-3">{datumMitWt(ms.datum)}</span>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+      <button onClick={umschalten} aria-expanded={offen} className="group flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 text-left">
+        <span className="inline-flex items-center gap-1 text-sm font-medium text-text-2 group-hover:text-text">
+          {offen ? <ChevronDown size={15} /> : <ChevronRight size={15} />} Meilensteine
+        </span>
+        <span className="text-[0.8rem] text-text-3">
+          {erreicht} von {alle.length} hinter dir
+          {naechster && !offen ? (
+            <>
+              {" · nächster: "}
+              <span className="text-text-2">{naechster.titel}</span>, {datumMitWt(naechster.datum)}
+            </>
+          ) : null}
+        </span>
+      </button>
+      {offen ? (
+        <ol className="einblenden mt-2.5 divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel">
+          {alle.map((ms) => {
+            const vorbei = ms.datum < heute;
+            return (
+              <li key={ms.id} className="flex items-start gap-3 px-4 py-2.5">
+                <Flag size={14} className={`mt-1 shrink-0 ${vorbei ? "text-text-3" : "text-accent"}`} />
+                <div className="min-w-0 flex-1">
+                  <div className={vorbei ? "text-text-3" : "text-text"}>{ms.titel}</div>
+                  {ms.kriterium ? <div className="text-[0.8rem] text-text-3">{ms.kriterium}</div> : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {(ms.themen ?? []).map((t) => {
+                    const s = m.fortschritt.themen[t]?.at(-1)?.stufe;
+                    return (
+                      <span key={t} className="rounded-md bg-panel-2 px-1.5 py-0.5 text-[0.72rem] text-text-2" title={s ? STUFE_LABEL[s] : "nicht eingeschätzt"}>
+                        {t}
+                      </span>
+                    );
+                  })}
+                  <span className="tabular w-16 text-right text-[0.82rem] text-text-3">{datumMitWt(ms.datum)}</span>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
     </section>
   );
 }

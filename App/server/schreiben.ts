@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { Einstellungen, Fortschritt, FortschrittOp, Planung } from "../shared/types";
-import { normalizeEinstellungen, normalizeFortschritt, normalizePlanung } from "../shared/validate";
+import type { Einstellungen, Fortschritt, FortschrittOp, KursLink, Planung } from "../shared/types";
+import { normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung } from "../shared/validate";
+import { ankiNormalisieren } from "../shared/anki";
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { heute, jetzt, wendeOpAn } from "../shared/ops";
@@ -66,6 +67,35 @@ export async function planungSpeichern(modulOrdner: string, roh: unknown): Promi
     const aus = { ...p, hinweis_datei: "Wird vom Lerndashboard geschrieben (Tab Planung). Claude liest diese Datei nur." };
     await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
     return p;
+  });
+}
+
+/** Eigene Kurs-Links (Moodle usw.) – bewusst nicht in planung.json, damit ein neuer Link keinen Neuplan auslöst */
+export async function linksSpeichern(modulOrdner: string, roh: unknown): Promise<KursLink[]> {
+  const datei = path.join(modulOrdner, PFADE.links);
+  return seriell(datei, async () => {
+    const links = normalizeLinks(roh);
+    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links };
+    await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
+    return links;
+  });
+}
+
+/** Anki-Deck modulsicher machen (siehe shared/anki.ts); alte Fassung vorher nach 99_Archiv. */
+export async function ankiReparieren(modulOrdner: string, modulId: string): Promise<{ geaendert: boolean; karten: number; ohnePraefix: number; doppelt: string[] }> {
+  const datei = path.join(modulOrdner, PFADE.anki);
+  return seriell(datei, async () => {
+    const roh = await fsp.readFile(datei, "utf8");
+    const e = ankiNormalisieren(roh, modulId);
+    if (e.geaendert) {
+      const archiv = path.join(modulOrdner, "Lernprogramm", "99_Archiv");
+      await fsp.mkdir(archiv, { recursive: true });
+      let ziel = path.join(archiv, `deck_${heute()}.txt`);
+      for (let n = 2; fs.existsSync(ziel); n++) ziel = path.join(archiv, `deck_${heute()}_${n}.txt`);
+      await fsp.copyFile(datei, ziel);
+      await atomarSchreiben(datei, e.text);
+    }
+    return { geaendert: e.geaendert, karten: e.karten, ohnePraefix: e.ohnePraefix, doppelt: e.doppelt };
   });
 }
 
