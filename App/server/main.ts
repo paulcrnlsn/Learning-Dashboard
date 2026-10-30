@@ -379,8 +379,11 @@ async function starten() {
         return res.end("Frontend nicht gebaut. Im Ordner App: pnpm install && pnpm build (oder im Dev-Modus: pnpm dev → http://localhost:5173)");
       }
       let datei = sichererPfadStatic(clientDir, p);
-      if (!datei || !fs.existsSync(datei) || fs.statSync(datei).isDirectory()) datei = path.join(clientDir, "index.html");
-      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+      if (!datei || !fs.existsSync(datei) || fs.statSync(datei).isDirectory()) {
+        if (p.startsWith("/pdfjs/") || p.startsWith("/assets/")) return senden(res, 404, { fehler: "nicht gefunden" });
+        datei = path.join(clientDir, "index.html");
+      }
+      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
     } catch (e: any) {
       const status = e.status ?? 500;
       if (status === 500) console.error(e);
@@ -466,6 +469,7 @@ const MIME: Record<string, string> = {
   ".woff": "font/woff",
   ".ttf": "font/ttf",
   ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
 };
 
 async function dateiSenden(req: http.IncomingMessage, res: http.ServerResponse, abs: string, cache = "no-cache") {

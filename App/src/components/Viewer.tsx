@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, Download, ExternalLink, FolderSearch, Layers, Maximize2, Minimize2, Printer, X } from "lucide-react";
 import { dateiUrl, hrefFuer, useStore, type ViewerEintrag } from "../store";
 import { Markdown } from "./Markdown";
@@ -6,6 +6,7 @@ import { Markdown } from "./Markdown";
 const endung = (p: string) => p.slice(p.lastIndexOf(".") + 1).toLowerCase();
 const TEXT = ["md", "txt", "tex", "csv", "json", "py", "m", "log"];
 const BILD = ["png", "jpg", "jpeg", "gif", "svg", "webp"];
+const PdfAnsicht = lazy(() => import("./pdf/PdfAnsicht"));
 
 /* ---------- Breite des Seitenfensters: ziehbar, pro Browser gemerkt ---------- */
 const BREITE_KEY = "lerndashboard.viewerBreite";
@@ -173,24 +174,51 @@ export function Viewer() {
             </button>
           </div>
         </header>
-        <div className={`min-h-0 flex-1 overflow-auto ${ziehen ? "pointer-events-none" : ""}`}>
-          <Inhalt key={`${e.modul}/${e.pfad}#${e.seite ?? ""}`} e={e} />
+        {/* Alle Einträge (z. B. Aufgabe und Lösung) bleiben geladen; nur der aktive ist sichtbar */}
+        <div className={`relative min-h-0 flex-1 ${ziehen ? "pointer-events-none" : ""}`}>
+          {viewer.map((v, i) => {
+            const sichtbar = v === e;
+            return (
+              <div key={`${i}:${v.modul}/${v.pfad}`} className={`absolute inset-0 overflow-auto ${sichtbar ? "" : "invisible pointer-events-none"}`} aria-hidden={!sichtbar}>
+                <Inhalt e={v} aktiv={sichtbar} />
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>
   );
 }
 
-function Inhalt({ e }: { e: ViewerEintrag }) {
+function Inhalt({ e, aktiv }: { e: ViewerEintrag; aktiv: boolean }) {
   const ext = endung(e.pfad);
   const url = dateiUrl(e.modul, e.pfad);
-  if (ext === "pdf") return <iframe title={e.pfad} src={dateiUrl(e.modul, e.pfad, e.seite)} className="h-full w-full border-0 bg-panel-2" />;
+  if (ext === "pdf") return <PdfInhalt e={e} aktiv={aktiv} />;
   if (BILD.includes(ext)) return <div className="p-6"><img src={url} alt={e.pfad} className="mx-auto max-w-full" /></div>;
   if (["mp4", "mov"].includes(ext)) return <div className="p-6"><video src={url} controls className="mx-auto max-h-[80vh] max-w-full" /></div>;
   if (["mp3", "m4a"].includes(ext)) return <div className="p-6"><audio src={url} controls className="w-full" /></div>;
   if (ext === "html") return <iframe title={e.pfad} src={url} sandbox="" className="h-full w-full border-0 bg-white" />;
   if (TEXT.includes(ext)) return <TextInhalt e={e} />;
   return <div className="p-8 text-text-2">Für diesen Dateityp gibt es keine Vorschau. Öffne die Datei über die Knöpfe oben.</div>;
+}
+
+/** pdf.js-Betrachter; schlägt er fehl, übernimmt der eingebaute Betrachter des Browsers */
+function PdfInhalt({ e, aktiv }: { e: ViewerEintrag; aktiv: boolean }) {
+  const [fehler, setFehler] = useState<string | null>(null);
+  if (fehler)
+    return (
+      <div className="flex h-full flex-col">
+        <div className="shrink-0 border-b border-line px-4 py-1.5 text-[0.76rem] text-text-3" title={fehler}>
+          Eigener Betrachter nicht verfügbar – eingebauter Browser-Betrachter.
+        </div>
+        <iframe title={e.pfad} src={dateiUrl(e.modul, e.pfad, e.seite)} className="min-h-0 w-full flex-1 border-0 bg-panel-2" />
+      </div>
+    );
+  return (
+    <Suspense fallback={<div className="p-8 text-text-3">Lädt …</div>}>
+      <PdfAnsicht url={dateiUrl(e.modul, e.pfad)} seite={e.seite} aktiv={aktiv} onFehler={setFehler} />
+    </Suspense>
+  );
 }
 
 function TextInhalt({ e }: { e: ViewerEintrag }) {

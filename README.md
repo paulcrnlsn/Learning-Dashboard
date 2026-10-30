@@ -158,6 +158,8 @@ pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndash
 
 ## Bekannte Grenzen
 
-- Der Sprung auf eine PDF-Seite im eingebetteten Viewer funktioniert in Chrome, Edge und Firefox; ob
-  Safari ihn beachtet, hängt von der Version ab. „Vorschau" öffnet die Datei immer, aber auf Seite 1.
+- PDFs zeigt das Dashboard mit einem eigenen Betrachter (pdf.js): startet in Seitenbreite (oder „Seite",
+  wird gemerkt), springt in jedem Browser auf die richtige Seite und hält Aufgabe und Lösung gleichzeitig
+  geladen. Schlägt er bei einer Datei fehl, übernimmt automatisch der eingebaute Browser-Betrachter.
+  „Vorschau" (macOS-App) öffnet die Datei immer auf Seite 1.
 - Stoppst du das Dashboard während eines Claude-Laufs, bricht der Lauf ab.

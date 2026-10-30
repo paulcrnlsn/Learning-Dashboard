@@ -1639,7 +1639,7 @@ async function planBasisSchreiben(moduleDir2, modulId) {
 }
 
 // shared/version.ts
-var VERSION = "2.7.1";
+var VERSION = "2.8.0";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1979,8 +1979,11 @@ data: ${stand}
         return res.end("Frontend nicht gebaut. Im Ordner App: pnpm install && pnpm build (oder im Dev-Modus: pnpm dev \u2192 http://localhost:5173)");
       }
       let datei = sichererPfadStatic(clientDir, p);
-      if (!datei || !fs5.existsSync(datei) || fs5.statSync(datei).isDirectory()) datei = path5.join(clientDir, "index.html");
-      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+      if (!datei || !fs5.existsSync(datei) || fs5.statSync(datei).isDirectory()) {
+        if (p.startsWith("/pdfjs/") || p.startsWith("/assets/")) return senden(res, 404, { fehler: "nicht gefunden" });
+        datei = path5.join(clientDir, "index.html");
+      }
+      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
     } catch (e) {
       const status = e.status ?? 500;
       if (status === 500) console.error(e);
@@ -2057,7 +2060,8 @@ var MIME = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".ttf": "font/ttf",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm"
 };
 async function dateiSenden(req, res, abs, cache2 = "no-cache") {
   let st;
