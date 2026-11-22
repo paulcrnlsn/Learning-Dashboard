@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DateiEintrag, Einstellungen, Inventar, Modul, ModulZustand, Plan, PlanBasis, Planung, Problem } from "../shared/types";
-import { normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
+import { formelblattFinden, normalizeFormelblatt, normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
 import { ankiNormalisieren } from "../shared/anki";
 import { sha256 } from "./hash";
 
@@ -174,6 +174,7 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
   const lj = await leseJson(path.join(ordner, PFADE.links));
   if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
   const links = normalizeLinks(lj.daten);
+  const formelblatt = formelblattFinden(materialInfo, inventar?.dateien ?? null, normalizeFormelblatt((lj.daten as any)?.formelblatt), existiert);
 
   try {
     const anki = ankiNormalisieren(await fsp.readFile(path.join(ordner, PFADE.anki), "utf8"), id);
@@ -211,6 +212,7 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     materialPfade,
     inventar,
     links,
+    formelblatt,
     materialInfo,
     materialGleich,
     planBasis,

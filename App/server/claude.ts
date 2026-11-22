@@ -131,18 +131,25 @@ const timer = new Map<string, NodeJS.Timeout>();
 let melde: () => void = () => {};
 export const setMelder = (f: () => void) => (melde = f);
 export const alleLaeufe = () => [...laeufe.values()];
-let nachErfolg: (modulId: string, auftrag: Auftrag) => void = () => {};
+let nachErfolg: (modulId: string, auftrag: Auftrag, anweisung?: string) => void = () => {};
 /** Wird nach jedem erfolgreich beendeten Lauf aufgerufen (z. B. Bezugsstand für „Aktualisieren“ sichern) */
 export const setNachErfolg = (f: typeof nachErfolg) => (nachErfolg = f);
 
 export const BEFEHL_WORT: Record<Auftrag, string> = { vorbereiten: "Vorbereiten", planen: "Planen", aktualisieren: "Aktualisieren" };
 
 const MAX_VERSUCHE = 6;
-const FORTSETZEN_PROMPT = (befehl: string) => `Fortsetzung: Der Auftrag „${befehl}“ wurde unterbrochen (Nutzungslimit oder Fehler).
+/** Freitext des Nutzers für genau diesen Lauf – Regeln dazu im Prompt, Abschnitt „Zusatzanweisung“ */
+export const ANWEISUNG_MAX = 4000;
+const anweisungsBlock = (anweisung?: string) =>
+  anweisung
+    ? `\n\nZusatzanweisung von Paul für genau diesen Lauf (Prompt-Abschnitt 1.1 „Zusatzanweisung“ beachten):\n<<<\n${anweisung}\n>>>`
+    : "";
+
+const FORTSETZEN_PROMPT = (befehl: string, anweisung?: string) => `Fortsetzung: Der Auftrag „${befehl}“ wurde unterbrochen (Nutzungslimit oder Fehler).
 Setze ihn genau dort fort, wo er stand. Prüfe zuerst, was bereits vorliegt (Lernprogramm/.tmp/,
 01_Inventar/, 02_Analyse/, modul.json, Aufgabenliste), wiederhole nichts, was schon fertig ist,
 und schließe den Auftrag vollständig ab. Teilaufgaben, deren Ergebnis fehlt oder unvollständig ist,
-neu starten – im Vordergrund.`;
+neu starten – im Vordergrund.${anweisungsBlock(anweisung)}`;
 
 /** Lauf-Zustand je Modul auf Platte, damit Pausen und Sessions einen Server-Neustart überleben */
 const zustandsDatei = (modulOrdner: string) => path.join(modulOrdner, PFADE.laeufe, "lauf.json");
@@ -255,6 +262,7 @@ export function laufStarten(opts: {
   modulOrdner: string;
   auftrag: Auftrag;
   modell?: string;
+  anweisung?: string;
   fortsetzen?: { session_id?: string; versuch: number; start: number };
 }): Lauf {
   if (!info.verfuegbar || !info.pfad) throw Object.assign(new Error("Claude Code ist nicht verfügbar"), { status: 501 });
@@ -264,10 +272,11 @@ export function laufStarten(opts: {
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
 
   const befehl = `${BEFEHL_WORT[opts.auftrag]} Module/${opts.modulId}`;
+  const anweisung = opts.anweisung?.trim().slice(0, ANWEISUNG_MAX) || undefined;
   const f = opts.fortsetzen;
   const args = [
     "-p",
-    f ? FORTSETZEN_PROMPT(befehl) : befehl,
+    f ? FORTSETZEN_PROMPT(befehl, anweisung) : befehl + anweisungsBlock(anweisung),
     ...(f?.session_id ? ["--resume", f.session_id] : []),
     "--output-format",
     "stream-json",
@@ -289,9 +298,10 @@ export function laufStarten(opts: {
     status: "laeuft",
     versuch: f ? f.versuch : 1,
     session_id: f?.session_id,
+    ...(anweisung ? { anweisung } : {}),
     ereignisse: [
       ...(f && alt ? alt.ereignisse.slice(-40) : []),
-      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " – ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl}` },
+      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " – ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl}${anweisung ? " (mit Zusatzanweisung)" : ""}` },
     ],
     todos: f ? alt?.todos : undefined,
   };
@@ -405,7 +415,7 @@ export function laufStarten(opts: {
       ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
       if (lauf.status === "fertig") {
         try {
-          nachErfolg(opts.modulId, opts.auftrag);
+          nachErfolg(opts.modulId, opts.auftrag, anweisung);
         } catch (e) {
           console.error(e);
         }
@@ -431,6 +441,7 @@ export function laufFortsetzen(modulId: string, modell?: string): Lauf {
     modulOrdner: k.modulOrdner,
     auftrag: alt.auftrag,
     modell: modell ?? k.modell,
+    anweisung: alt.anweisung,
     fortsetzen: { session_id: alt.session_id, versuch: (alt.versuch ?? 1) + 1, start: alt.start },
   });
 }

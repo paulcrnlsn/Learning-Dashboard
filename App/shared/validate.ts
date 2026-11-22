@@ -395,6 +395,31 @@ export function normalizeEinstellungen(v: any): Einstellungen {
   };
 }
 
+/** Pfad eines festgelegten Formelblatts: nur innerhalb von Material/ bzw. Lernprogramm/, keine Sprünge */
+export function normalizeFormelblatt(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const p = v.trim().replace(/\\/g, "/");
+  if (!/^(Material|Lernprogramm)\//.test(p) || p.split("/").some((t) => t === ".." || t === "")) return undefined;
+  return /\.(pdf|md|png|jpe?g|webp|svg)$/i.test(p) ? p : undefined;
+}
+
+/** Formelblatt finden: festgelegt > Inventar-Kategorie > Dateiname; bei mehreren das neueste */
+export function formelblattFinden(
+  materialInfo: { pfad: string; geaendert: number }[],
+  inventar: { pfad: string; kategorie?: string }[] | null,
+  festgelegt?: string,
+  existiert?: (p: string) => boolean,
+): { pfad: string; quelle: "festgelegt" | "erkannt" } | null {
+  if (festgelegt && (existiert ? existiert(festgelegt) : materialInfo.some((d) => d.pfad === festgelegt))) return { pfad: festgelegt, quelle: "festgelegt" };
+  const zeit = new Map(materialInfo.map((d) => [d.pfad, d.geaendert]));
+  const keineLoesung = (p: string) => !/l(ö|oe)sung|loesung|solution/i.test(p.split("/").pop() ?? "");
+  const neueste = (ps: string[]) => ps.filter((p) => zeit.has(p) && keineLoesung(p)).sort((a, b) => (zeit.get(b) ?? 0) - (zeit.get(a) ?? 0))[0];
+  const kat = neueste((inventar ?? []).filter((d) => /formel|formulary/i.test(d.kategorie ?? "") && /\.pdf$/i.test(d.pfad)).map((d) => d.pfad));
+  if (kat) return { pfad: kat, quelle: "erkannt" };
+  const name = neueste(materialInfo.map((d) => d.pfad).filter((p) => /\.pdf$/i.test(p) && /formel|formulary|formula[_ -]?sheet|(^|[_\- ])fs([_\- .]|$)/i.test(p.split("/").pop() ?? "")));
+  return name ? { pfad: name, quelle: "erkannt" } : null;
+}
+
 /** Nur http(s)-Adressen, damit kein javascript:- oder file:-Link im Dashboard landet */
 export function normalizeLinks(v: any): KursLink[] {
   const roh = Array.isArray(v?.links) ? v.links : Array.isArray(v) ? v : [];

@@ -471,6 +471,22 @@ function normalizeEinstellungen(v) {
     ...typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}
   };
 }
+function normalizeFormelblatt(v) {
+  if (typeof v !== "string") return void 0;
+  const p = v.trim().replace(/\\/g, "/");
+  if (!/^(Material|Lernprogramm)\//.test(p) || p.split("/").some((t) => t === ".." || t === "")) return void 0;
+  return /\.(pdf|md|png|jpe?g|webp|svg)$/i.test(p) ? p : void 0;
+}
+function formelblattFinden(materialInfo, inventar, festgelegt, existiert) {
+  if (festgelegt && (existiert ? existiert(festgelegt) : materialInfo.some((d) => d.pfad === festgelegt))) return { pfad: festgelegt, quelle: "festgelegt" };
+  const zeit = new Map(materialInfo.map((d) => [d.pfad, d.geaendert]));
+  const keineLoesung = (p) => !/l(ö|oe)sung|loesung|solution/i.test(p.split("/").pop() ?? "");
+  const neueste = (ps) => ps.filter((p) => zeit.has(p) && keineLoesung(p)).sort((a, b) => (zeit.get(b) ?? 0) - (zeit.get(a) ?? 0))[0];
+  const kat = neueste((inventar ?? []).filter((d) => /formel|formulary/i.test(d.kategorie ?? "") && /\.pdf$/i.test(d.pfad)).map((d) => d.pfad));
+  if (kat) return { pfad: kat, quelle: "erkannt" };
+  const name = neueste(materialInfo.map((d) => d.pfad).filter((p) => /\.pdf$/i.test(p) && /formel|formulary|formula[_ -]?sheet|(^|[_\- ])fs([_\- .]|$)/i.test(p.split("/").pop() ?? "")));
+  return name ? { pfad: name, quelle: "erkannt" } : null;
+}
 function normalizeLinks(v) {
   const roh = Array.isArray(v?.links) ? v.links : Array.isArray(v) ? v : [];
   const out = [];
@@ -751,6 +767,7 @@ async function scanModul(moduleDir2, id) {
   const lj = await leseJson(path.join(ordner, PFADE.links));
   if (lj.fehler) probleme.push({ datei: PFADE.links, meldung: lj.fehler, schwere: "warnung" });
   const links = normalizeLinks(lj.daten);
+  const formelblatt = formelblattFinden(materialInfo, inventar?.dateien ?? null, normalizeFormelblatt(lj.daten?.formelblatt), existiert);
   try {
     const anki = ankiNormalisieren(await fsp.readFile(path.join(ordner, PFADE.anki), "utf8"), id);
     if (anki.ohnePraefix)
@@ -782,6 +799,7 @@ async function scanModul(moduleDir2, id) {
     materialPfade,
     inventar,
     links,
+    formelblatt,
     materialInfo,
     materialGleich,
     planBasis,
@@ -931,13 +949,19 @@ async function planungSpeichern(modulOrdner, roh) {
     return p;
   });
 }
-async function linksSpeichern(modulOrdner, roh) {
+async function linksSpeichern(modulOrdner, neu) {
   const datei = path2.join(modulOrdner, PFADE.links);
   return seriell(datei, async () => {
-    const links = normalizeLinks(roh);
-    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links };
+    let alt = {};
+    try {
+      alt = JSON.parse(await fsp2.readFile(datei, "utf8"));
+    } catch {
+    }
+    const links = neu.links !== void 0 ? normalizeLinks(neu.links) : normalizeLinks(alt);
+    const formelblatt = neu.formelblatt !== void 0 ? normalizeFormelblatt(neu.formelblatt) : normalizeFormelblatt(alt.formelblatt);
+    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links, ...formelblatt ? { formelblatt } : {} };
     await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
-    return links;
+    return { links, formelblatt };
   });
 }
 async function ankiReparieren(modulOrdner, modulId) {
@@ -1130,11 +1154,18 @@ var nachErfolg = () => {
 var setNachErfolg = (f) => nachErfolg = f;
 var BEFEHL_WORT = { vorbereiten: "Vorbereiten", planen: "Planen", aktualisieren: "Aktualisieren" };
 var MAX_VERSUCHE = 6;
-var FORTSETZEN_PROMPT = (befehl2) => `Fortsetzung: Der Auftrag \u201E${befehl2}\u201C wurde unterbrochen (Nutzungslimit oder Fehler).
+var ANWEISUNG_MAX = 4e3;
+var anweisungsBlock = (anweisung) => anweisung ? `
+
+Zusatzanweisung von Paul f\xFCr genau diesen Lauf (Prompt-Abschnitt 1.1 \u201EZusatzanweisung\u201C beachten):
+<<<
+${anweisung}
+>>>` : "";
+var FORTSETZEN_PROMPT = (befehl2, anweisung) => `Fortsetzung: Der Auftrag \u201E${befehl2}\u201C wurde unterbrochen (Nutzungslimit oder Fehler).
 Setze ihn genau dort fort, wo er stand. Pr\xFCfe zuerst, was bereits vorliegt (Lernprogramm/.tmp/,
 01_Inventar/, 02_Analyse/, modul.json, Aufgabenliste), wiederhole nichts, was schon fertig ist,
 und schlie\xDFe den Auftrag vollst\xE4ndig ab. Teilaufgaben, deren Ergebnis fehlt oder unvollst\xE4ndig ist,
-neu starten \u2013 im Vordergrund.`;
+neu starten \u2013 im Vordergrund.${anweisungsBlock(anweisung)}`;
 var zustandsDatei = (modulOrdner) => path3.join(modulOrdner, PFADE.laeufe, "lauf.json");
 function speichere(l, modulOrdner) {
   try {
@@ -1230,10 +1261,11 @@ function laufStarten(opts) {
   clearTimeout(timer.get(opts.modulId));
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
   const befehl2 = `${BEFEHL_WORT[opts.auftrag]} Module/${opts.modulId}`;
+  const anweisung = opts.anweisung?.trim().slice(0, ANWEISUNG_MAX) || void 0;
   const f = opts.fortsetzen;
   const args2 = [
     "-p",
-    f ? FORTSETZEN_PROMPT(befehl2) : befehl2,
+    f ? FORTSETZEN_PROMPT(befehl2, anweisung) : befehl2 + anweisungsBlock(anweisung),
     ...f?.session_id ? ["--resume", f.session_id] : [],
     "--output-format",
     "stream-json",
@@ -1254,9 +1286,10 @@ function laufStarten(opts) {
     status: "laeuft",
     versuch: f ? f.versuch : 1,
     session_id: f?.session_id,
+    ...anweisung ? { anweisung } : {},
     ereignisse: [
       ...f && alt ? alt.ereignisse.slice(-40) : [],
-      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " \u2013 ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl2}` }
+      { zeit: Date.now(), art: "info", text: f ? `Fortgesetzt (Versuch ${f.versuch})${f.session_id ? "" : " \u2013 ohne alte Session, anhand der Zwischenergebnisse"}` : `Gestartet: ${befehl2}${anweisung ? " (mit Zusatzanweisung)" : ""}` }
     ],
     todos: f ? alt?.todos : void 0
   };
@@ -1363,7 +1396,7 @@ function laufStarten(opts) {
       ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
       if (lauf.status === "fertig") {
         try {
-          nachErfolg(opts.modulId, opts.auftrag);
+          nachErfolg(opts.modulId, opts.auftrag, anweisung);
         } catch (e) {
           console.error(e);
         }
@@ -1387,6 +1420,7 @@ function laufFortsetzen(modulId, modell) {
     modulOrdner: k.modulOrdner,
     auftrag: alt.auftrag,
     modell: modell ?? k.modell,
+    anweisung: alt.anweisung,
     fortsetzen: { session_id: alt.session_id, versuch: (alt.versuch ?? 1) + 1, start: alt.start }
   });
 }
@@ -1615,7 +1649,7 @@ async function aenderungenSchreiben(modulOrdner, m) {
   await atomarSchreiben(path4.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
   return a;
 }
-async function planBasisSchreiben(moduleDir2, modulId) {
+async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
   const ordner = path4.join(moduleDir2, modulId);
   let start = null;
   try {
@@ -1625,21 +1659,35 @@ async function planBasisSchreiben(moduleDir2, modulId) {
   const m = await scanModul(moduleDir2, modulId);
   const plan = aktiverPlan(m);
   if (!plan) return;
+  const alt = teilweise ? m.planBasis : null;
+  const inventar = new Map((m.inventar?.dateien ?? []).map((d) => [d.pfad, d.sha256]));
+  const nurBearbeitetes = teilweise && (!!alt || inventar.size > 0);
   const material = {};
-  for (const d of m.materialInfo) material[d.pfad] = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path4.join(ordner, d.pfad), d.groesse, d.geaendert) };
+  for (const d of m.materialInfo) {
+    const jetztE = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path4.join(ordner, d.pfad), d.groesse, d.geaendert) };
+    if (!nurBearbeitetes) {
+      material[d.pfad] = jetztE;
+      continue;
+    }
+    const vorher = alt?.material[d.pfad];
+    const unveraendert = vorher?.sha256 && vorher.sha256 === jetztE.sha256;
+    const eingelesen = inventar.has(d.pfad) && (!inventar.get(d.pfad) || inventar.get(d.pfad) === jetztE.sha256);
+    if (unveraendert || eingelesen) material[d.pfad] = jetztE;
+    else if (vorher) material[d.pfad] = vorher;
+  }
   const b = {
     schema: "lerndashboard/planbasis@1",
     zeit: start?.zeit ?? plan.erstellt ?? jetzt(),
     plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
-    planung: start ? start.planung : m.planung,
-    themen: start?.themen ?? themenStand(m),
+    planung: alt ? alt.planung : start ? start.planung : m.planung,
+    themen: alt ? alt.themen : start?.themen ?? themenStand(m),
     material
   };
   await atomarSchreiben(path4.join(ordner, PFADE.planBasis), JSON.stringify(b, null, 1) + "\n");
 }
 
 // shared/version.ts
-var VERSION = "2.8.0";
+var VERSION = "2.9.0";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1739,10 +1787,11 @@ data: ${daten}
     }, 250);
   });
   laeufeLaden(root, moduleDir, zustand.einstellungen.claude.modell || void 0);
-  setNachErfolg((modulId, auftrag) => {
+  setNachErfolg((modulId, auftrag, anweisung) => {
     if (auftrag === "vorbereiten") return;
-    planBasisSchreiben(moduleDir, modulId).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
+    planBasisSchreiben(moduleDir, modulId, !!anweisung).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
   });
+  process.on("unhandledRejection", (e) => console.error("Unbehandelter Fehler:", e));
   process.on("SIGINT", () => (alleAbbrechen(), process.exit(0)));
   process.on("SIGTERM", () => (alleAbbrechen(), process.exit(0)));
   let timer2 = null;
@@ -1818,7 +1867,7 @@ data: ${stand}
       if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
         const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
         const o = modulOrdner(teile.shift());
-        return dateiSenden(req, res, sichererPfad(o, teile.join("/")));
+        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")));
       }
       if (p === "/api/kalender.ics" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache" });
@@ -1873,11 +1922,11 @@ data: ${stand}
         }
         if (p === "/api/links") {
           const o = modulOrdner(body.modul);
-          const links = await linksSpeichern(o, body.links);
+          const r = await linksSpeichern(o, { links: body.links, formelblatt: body.formelblatt });
           const idx = zustand.module.findIndex((m) => m.ordner === o);
-          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], links };
+          if (idx !== -1) zustand.module[idx] = await scanModul(moduleDir, path5.basename(o));
           meldeZustand();
-          return senden(res, 200, { ok: true, links });
+          return senden(res, 200, { ok: true, ...r });
         }
         if (p === "/api/anki-oeffnen") {
           const o = modulOrdner(body.modul);
@@ -1915,7 +1964,8 @@ data: ${stand}
             await startBasisSichern(o, mz);
             if (aktiverPlan(mz)) await aenderungenSchreiben(o, mz);
           }
-          const lauf = laufStarten({ root, modulId: path5.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || void 0 });
+          const anweisung = typeof body.anweisung === "string" && body.anweisung.trim() ? body.anweisung.trim().slice(0, ANWEISUNG_MAX) : void 0;
+          const lauf = laufStarten({ root, modulId: path5.basename(o), modulOrdner: o, auftrag, anweisung, modell: zustand.einstellungen.claude.modell || void 0 });
           return senden(res, 200, { ok: true, lauf });
         }
         if (p === "/api/claude/fortsetzen") {
@@ -1983,7 +2033,7 @@ data: ${stand}
         if (p.startsWith("/pdfjs/") || p.startsWith("/assets/")) return senden(res, 404, { fehler: "nicht gefunden" });
         datei = path5.join(clientDir, "index.html");
       }
-      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
+      return await dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
     } catch (e) {
       const status = e.status ?? 500;
       if (status === 500) console.error(e);
@@ -2095,12 +2145,12 @@ async function dateiSenden(req, res, abs, cache2 = "no-cache") {
       }
       res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${ende}/${st.size}`, "Content-Length": ende - start + 1 });
       if (req.method === "HEAD") return res.end();
-      return fs5.createReadStream(abs, { start, end: ende }).pipe(res);
+      return void fs5.createReadStream(abs, { start, end: ende }).on("error", () => res.destroy()).pipe(res);
     }
   }
   res.writeHead(200, { ...headers, "Content-Length": st.size });
   if (req.method === "HEAD") return res.end();
-  fs5.createReadStream(abs).pipe(res);
+  fs5.createReadStream(abs).on("error", () => res.destroy()).pipe(res);
 }
 function icsText(s) {
   return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");

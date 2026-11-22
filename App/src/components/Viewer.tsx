@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Download, ExternalLink, FolderSearch, Layers, Maximize2, Minimize2, Printer, X } from "lucide-react";
+import { AppWindow, Sigma, Download, ExternalLink, FolderSearch, Layers, Maximize2, Minimize2, Printer, X } from "lucide-react";
 import { dateiUrl, hrefFuer, useStore, type ViewerEintrag } from "../store";
 import { Markdown } from "./Markdown";
 
@@ -82,13 +82,24 @@ function useViewerBreite() {
 }
 
 export function Viewer() {
-  const { viewer, viewerIndex, setViewerIndex, schliesseViewer, zustand, oeffneIn, ankiOeffnen } = useStore();
+  const { viewer, viewerIndex, setViewerIndex, schliesseViewer, zustand, oeffneIn, ankiOeffnen, zeigeDazu } = useStore();
   const { breite, ziehen, griff, voll, umschalten } = useViewerBreite();
+  const aktuellerEintrag = viewer?.[Math.min(viewerIndex, (viewer?.length ?? 1) - 1)];
+  const fb = aktuellerEintrag ? zustand?.module.find((x) => x.id === aktuellerEintrag.modul)?.formelblatt : null;
+  const zeigeFormelblatt = fb && aktuellerEintrag ? () => zeigeDazu({ modul: aktuellerEintrag.modul, pfad: fb.pfad, label: "Formelblatt" }) : null;
   useEffect(() => {
-    const f = (e: KeyboardEvent) => e.key === "Escape" && schliesseViewer();
+    const f = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return schliesseViewer();
+      // „F“ öffnet das Formelblatt als weiteren Tab (nicht beim Tippen)
+      const t = e.target as HTMLElement | null;
+      if ((e.key === "f" || e.key === "F") && !e.metaKey && !e.ctrlKey && !e.altKey && !(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) && zeigeFormelblatt) {
+        e.preventDefault();
+        zeigeFormelblatt();
+      }
+    };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [schliesseViewer]);
+  }, [schliesseViewer, zeigeFormelblatt]);
   if (!viewer?.length) return null;
   const e = viewer[Math.min(viewerIndex, viewer.length - 1)];
   const name = e.pfad.split("/").pop() ?? e.pfad;
@@ -137,6 +148,11 @@ export function Viewer() {
             <div className="truncate text-xs text-text-3">{e.pfad}</div>
           </div>
           <div className="flex items-center gap-0.5">
+            {zeigeFormelblatt && e.pfad !== fb!.pfad ? (
+              <button className={ikon} onClick={zeigeFormelblatt} title={`Formelblatt als weiteren Tab öffnen (F) – ${fb!.pfad.split("/").pop()}`}>
+                <Sigma size={16} /> <span className="hidden sm:inline">Formelblatt</span>
+              </button>
+            ) : null}
             {istAnki ? (
               <>
                 {mac ? (

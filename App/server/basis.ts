@@ -45,7 +45,13 @@ export async function aenderungenSchreiben(modulOrdner: string, m: ModulZustand)
 }
 
 /** Nach erfolgreichem Planen/Aktualisieren: neuen Bezugsstand festschreiben */
-export async function planBasisSchreiben(moduleDir: string, modulId: string) {
+/**
+ * @param teilweise Lauf mit Zusatzanweisung (z. B. „nur die drei neuen Übungen“): Was Claude nicht
+ *   bearbeitet hat, soll beim nächsten Aktualisieren weiter als Änderung erscheinen. Material zählt
+ *   deshalb nur als erledigt, wenn es jetzt mit gleicher Prüfsumme im Inventar steht; Rahmen und
+ *   Einschätzung bleiben auf dem alten Bezugsstand.
+ */
+export async function planBasisSchreiben(moduleDir: string, modulId: string, teilweise = false) {
   const ordner = path.join(moduleDir, modulId);
   let start: StartBasis | null = null;
   try {
@@ -56,14 +62,29 @@ export async function planBasisSchreiben(moduleDir: string, modulId: string) {
   const m = await scanModul(moduleDir, modulId);
   const plan = aktiverPlan(m);
   if (!plan) return;
+  const alt = teilweise ? m.planBasis : null;
+  const inventar = new Map((m.inventar?.dateien ?? []).map((d) => [d.pfad, d.sha256 as string | undefined]));
+  const nurBearbeitetes = teilweise && (!!alt || inventar.size > 0);
   const material: PlanBasis["material"] = {};
-  for (const d of m.materialInfo) material[d.pfad] = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path.join(ordner, d.pfad), d.groesse, d.geaendert) };
+  for (const d of m.materialInfo) {
+    const jetztE = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path.join(ordner, d.pfad), d.groesse, d.geaendert) };
+    if (!nurBearbeitetes) {
+      material[d.pfad] = jetztE;
+      continue;
+    }
+    const vorher = alt?.material[d.pfad];
+    const unveraendert = vorher?.sha256 && vorher.sha256 === jetztE.sha256;
+    const eingelesen = inventar.has(d.pfad) && (!inventar.get(d.pfad) || inventar.get(d.pfad) === jetztE.sha256);
+    if (unveraendert || eingelesen) material[d.pfad] = jetztE;
+    else if (vorher) material[d.pfad] = vorher; // bleibt „geändert“
+    // sonst: bleibt „neu“
+  }
   const b: PlanBasis = {
     schema: "lerndashboard/planbasis@1",
     zeit: start?.zeit ?? plan.erstellt ?? jetzt(),
     plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
-    planung: start ? start.planung : m.planung,
-    themen: start?.themen ?? themenStand(m),
+    planung: alt ? alt.planung : start ? start.planung : m.planung,
+    themen: alt ? alt.themen : (start?.themen ?? themenStand(m)),
     material,
   };
   await atomarSchreiben(path.join(ordner, PFADE.planBasis), JSON.stringify(b, null, 1) + "\n");

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Check, CircleDashed, ExternalLink, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CircleDashed, ExternalLink, Loader2, MessageSquareText, Plus, Sparkles, Trash2, X } from "lucide-react";
 import type { Auftrag, HilfsmittelProfil, Intensivphase, ModulZustand, Planung, Termin, TerminTyp, Wochentag, Zeitraum } from "../../../shared/types";
 import { aenderungenBerechnen, aktiverPlan } from "../../../shared/aenderungen";
 import { STANDARD_PLANUNG } from "../../../shared/types";
@@ -67,14 +67,15 @@ export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
   const zl = zeitleisteAusPlanung(entwurf);
   const mb = machbarkeit(m, entwurf);
 
+  const [anweisung, setAnweisung] = useAnweisungsEntwurf(m.id);
   const starte = async (auftrag: Auftrag) => {
     if (auftrag !== "vorbereiten") await sofortSpeichern();
-    await starteLauf(m.id, auftrag);
+    if (await starteLauf(m.id, auftrag, anweisung)) setAnweisung("");
   };
 
   return (
     <div className="flex flex-col gap-6">
-      <Ablauf m={m} schritte={schr} laufend={!!laufend} onStart={starte} />
+      <Ablauf m={m} schritte={schr} laufend={!!laufend} onStart={starte} anweisung={anweisung} setAnweisung={setAnweisung} />
       {lauf ? <LaufPanel lauf={lauf} /> : null}
 
       {m.modul?.analyse ? <AnalyseErgebnis m={m} /> : null}
@@ -138,7 +139,106 @@ function SchrittIcon({ s }: { s: Schritt }) {
   return <span className="grid h-6 w-6 place-items-center rounded-full border border-line-2 text-text-3"><CircleDashed size={12} /></span>;
 }
 
-function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritte: Schritt[]; laufend: boolean; onStart: (a: Auftrag) => void }) {
+/** Entwurf der Zusatzanweisung je Kurs – im Browser gemerkt, bis der nächste Lauf startet */
+const ANWEISUNG_MAX = 4000;
+function useAnweisungsEntwurf(modul: string): [string, (t: string) => void] {
+  const key = `lerndashboard.anweisung.${modul}`;
+  const [text, setText] = useState(() => {
+    try {
+      return localStorage.getItem(key) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  useEffect(() => {
+    try {
+      setText(localStorage.getItem(key) ?? "");
+    } catch {
+      setText("");
+    }
+  }, [key]);
+  const setzen = (t: string) => {
+    setText(t);
+    try {
+      if (t) localStorage.setItem(key, t);
+      else localStorage.removeItem(key);
+    } catch {
+      /* egal */
+    }
+  };
+  return [text, setzen];
+}
+
+function Zusatzanweisung({ text, setText, laufend }: { text: string; setText: (t: string) => void; laufend: boolean }) {
+  const [offen, setOffen] = useState(!!text);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (text) setOffen(true);
+    else if (document.activeElement !== ref.current) setOffen(false); // nach dem Start geleert → einklappen
+  }, [text]);
+  useEffect(() => {
+    const t = ref.current;
+    if (!t) return;
+    t.style.height = "auto";
+    t.style.height = `${Math.min(t.scrollHeight, 320)}px`;
+  }, [text, offen]);
+  if (!offen)
+    return (
+      <div className="border-t border-line px-5 py-2.5">
+        <button onClick={() => (setOffen(true), setTimeout(() => ref.current?.focus(), 0))} className="inline-flex items-center gap-1.5 text-[0.82rem] text-text-2 hover:text-text">
+          <MessageSquareText size={14} /> Zusatzanweisung für den nächsten Lauf
+        </button>
+      </div>
+    );
+  return (
+    <div className="border-t border-line px-5 py-3.5">
+      <div className="mb-1.5 flex items-center justify-between gap-3">
+        <label htmlFor="zusatzanweisung" className="inline-flex items-center gap-1.5 text-[0.84rem] font-medium">
+          <MessageSquareText size={14} className="text-accent" /> Zusatzanweisung für den nächsten Lauf
+        </label>
+        <button
+          onClick={() => (setText(""), setOffen(false))}
+          className="rounded-md p-1 text-text-3 hover:bg-hover hover:text-text"
+          title="Verwerfen und einklappen"
+          aria-label="Zusatzanweisung verwerfen"
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <textarea
+        id="zusatzanweisung"
+        ref={ref}
+        value={text}
+        disabled={laufend}
+        maxLength={ANWEISUNG_MAX}
+        onChange={(e) => setText(e.target.value)}
+        rows={2}
+        placeholder="z. B. „Nimm nur die drei neuen Übungsblätter, analysiere sie und tausche sie im Plan gegen ältere Blätter aus. Sonst nichts ändern.“"
+        className={`${eingabeKlasse} min-h-[3.5rem] w-full resize-none py-2 leading-relaxed`}
+      />
+      <div className="mt-1 flex flex-wrap justify-between gap-2 text-[0.76rem] text-text-3">
+        <span>Geht an den nächsten Claude-Lauf dieses Kurses (Analyse, Aktualisieren oder Neu planen) und hat dort Vorrang bei Umfang und Schwerpunkt. Danach wird das Feld geleert.</span>
+        {text.length > ANWEISUNG_MAX * 0.8 ? <span className="tabular">{text.length} / {ANWEISUNG_MAX}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+function Ablauf({
+  m,
+  schritte: s,
+  laufend,
+  onStart,
+  anweisung,
+  setAnweisung,
+}: {
+  m: ModulZustand;
+  schritte: Schritt[];
+  laufend: boolean;
+  onStart: (a: Auftrag) => void;
+  anweisung: string;
+  setAnweisung: (t: string) => void;
+}) {
   const { zustand } = useStore();
   const claude = zustand!.claude;
   const projektUrl = zustand!.einstellungen.claude.projekt_url;
@@ -157,7 +257,7 @@ function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritt
     if (!claude.verfuegbar)
       return (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Kopieren klein text={befehl(auftrag, m.id)} label="Befehl kopieren" />
+          <Kopieren klein text={befehl(auftrag, m.id, anweisung)} label="Befehl kopieren" />
           {projektUrl ? (
             <Knopf klein variante="leise" onClick={() => api("/api/url-oeffnen", { url: projektUrl }).catch(() => window.open(projektUrl, "_blank"))}>
               <ExternalLink size={13} /> Claude-Projekt
@@ -215,6 +315,7 @@ function Ablauf({ m, schritte: s, laufend, onStart }: { m: ModulZustand; schritt
           </li>
         ))}
       </ol>
+      {m.materialDateien ? <Zusatzanweisung text={anweisung} setText={setAnweisung} laufend={laufend} /> : null}
       {!m.materialDateien ? (
         <div className="border-t border-line px-5 py-4">
           <OrdnerDrop modul={m.id} kompakt />

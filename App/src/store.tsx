@@ -43,7 +43,8 @@ interface StoreWert {
   speichereEinstellungen: (e: Einstellungen) => Promise<void>;
   speichereLinks: (modul: string, links: KursLink[]) => Promise<void>;
   ankiOeffnen: (modul: string) => Promise<void>;
-  starteLauf: (modul: string, auftrag: Auftrag) => Promise<void>;
+  /** true, wenn der Lauf gestartet wurde */
+  starteLauf: (modul: string, auftrag: Auftrag, anweisung?: string) => Promise<boolean>;
   stoppeLauf: (modul: string) => Promise<void>;
   fortsetzeLauf: (modul: string) => Promise<void>;
   verwerfeLauf: (modul: string) => Promise<void>;
@@ -51,6 +52,9 @@ interface StoreWert {
   viewer: ViewerEintrag[] | null;
   viewerIndex: number;
   zeige: (eintraege: ViewerEintrag[], index?: number) => void;
+  /** Eintrag als zusätzlichen Tab in die offene Vorschau (z. B. Formelblatt neben Aufgabe/Lösung) */
+  zeigeDazu: (eintrag: ViewerEintrag) => void;
+  setzeFormelblatt: (modul: string, pfad: string | null) => Promise<void>;
   setViewerIndex: (i: number) => void;
   schliesseViewer: () => void;
   toast: (text: string, ton?: "ok" | "fehler", aktion?: Toast["aktion"]) => void;
@@ -83,7 +87,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         einstellungen: roh.einstellungen ?? STANDARD_EINSTELLUNGEN(),
         claude: roh.claude ?? { verfuegbar: false },
         laeufe: roh.laeufe ?? [],
-        module: roh.module.map((m) => ({ ...m, planung: m.planung ?? null, materialDateien: m.materialDateien ?? 0, materialPfade: m.materialPfade ?? [], inventar: m.inventar ?? null, links: m.links ?? [], materialInfo: m.materialInfo ?? [], materialGleich: m.materialGleich ?? [], planBasis: m.planBasis ?? null })),
+        module: roh.module.map((m) => ({ ...m, planung: m.planung ?? null, materialDateien: m.materialDateien ?? 0, materialPfade: m.materialPfade ?? [], inventar: m.inventar ?? null, links: m.links ?? [], formelblatt: m.formelblatt ?? null, materialInfo: m.materialInfo ?? [], materialGleich: m.materialGleich ?? [], planBasis: m.planBasis ?? null })),
       };
       if (ausstehend.current === 0) setZustand(z);
       setLaeufe(z.laeufe ?? []);
@@ -200,6 +204,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await api("/api/einstellungen", { einstellungen: e });
         });
       },
+      setzeFormelblatt: async (m, pfad) => {
+        aendereModul(m, (x) => ({ ...x, formelblatt: pfad ? { pfad, quelle: "festgelegt" } : x.formelblatt?.quelle === "erkannt" ? x.formelblatt : null }));
+        await mitSchreiben(async () => {
+          await api("/api/links", { modul: m, formelblatt: pfad });
+        });
+      },
       speichereLinks: async (m, links) => {
         aendereModul(m, (x) => ({ ...x, links }));
         await mitSchreiben(async () => {
@@ -214,12 +224,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           toast(e.message, "fehler");
         }
       },
-      starteLauf: async (m, auftrag) => {
+      starteLauf: async (m, auftrag, anweisung) => {
         try {
-          const r = await api<{ lauf: Lauf }>("/api/claude/start", { modul: m, auftrag });
+          const r = await api<{ lauf: Lauf }>("/api/claude/start", { modul: m, auftrag, ...(anweisung?.trim() ? { anweisung: anweisung.trim() } : {}) });
           setLaeufe((l) => [...l.filter((x) => x.modul !== m), r.lauf]);
+          return true;
         } catch (e: any) {
           toast(e.message, "fehler");
+          return false;
         }
       },
       stoppeLauf: async (m) => {
@@ -248,6 +260,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       zeige: (e, i = 0) => {
         setViewer(e);
         setViewerIndex(i);
+      },
+      zeigeDazu: (e) => {
+        // Als weiteren Tab an die offene Vorschau hängen (bleibt geladen), sonst neu öffnen
+        if (!viewer?.length) {
+          setViewer([e]);
+          setViewerIndex(0);
+          return;
+        }
+        const i = viewer.findIndex((v) => v.modul === e.modul && v.pfad === e.pfad);
+        if (i !== -1) return setViewerIndex(i);
+        setViewer([...viewer, e]);
+        setViewerIndex(viewer.length);
       },
       setViewerIndex,
       schliesseViewer: () => setViewer(null),

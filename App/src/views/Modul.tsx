@@ -1,4 +1,4 @@
-import { CheckCircle2, FolderSearch, Link2, Loader2, RotateCcw, TriangleAlert } from "lucide-react";
+import { CheckCircle2, FolderSearch, Link2, Loader2, RotateCcw, Sigma, TriangleAlert } from "lucide-react";
 import { alleEinheiten, isoHeute, modulFarbe, tageZwischen } from "../../shared/logik";
 import { hrefFuer, useStore } from "../store";
 import { datumMitWt, dauer } from "../format";
@@ -17,7 +17,7 @@ const TABS = [
 ] as const;
 
 export function ModulAnsicht({ id, tab, planId }: { id: string; tab: string; planId?: string }) {
-  const { zustand, oeffneIn, laeufe, fortschritt } = useStore();
+  const { zustand, oeffneIn, laeufe, fortschritt, zeige } = useStore();
   const index = zustand!.module.findIndex((m) => m.id === id);
   const m = zustand!.module[index];
   if (!m) return <Leer titel="Modul nicht gefunden">Der Ordner „{id}“ existiert nicht mehr unter Module/.</Leer>;
@@ -77,6 +77,15 @@ export function ModulAnsicht({ id, tab, planId }: { id: string; tab: string; pla
           {zustand!.plattform === "darwin" ? (
             <button onClick={() => oeffneIn(m.id, undefined, "standard")} className="inline-flex items-center gap-1.5 hover:text-text">
               <FolderSearch size={14} /> Im Finder
+            </button>
+          ) : null}
+          {m.formelblatt ? (
+            <button
+              onClick={() => zeige([{ modul: m.id, pfad: m.formelblatt!.pfad, label: "Formelblatt" }])}
+              className="inline-flex items-center gap-1.5 hover:text-text"
+              title={`${m.formelblatt.pfad.replace(/^Material\//, "")}${m.formelblatt.quelle === "erkannt" ? " (automatisch erkannt – im Tab Material änderbar)" : ""}`}
+            >
+              <Sigma size={14} /> Formelblatt
             </button>
           ) : null}
           {m.fortschritt.abgeschlossen ? (

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, File, FileText, Folder, FolderOpen, Link2, Plus, ScanText, Search, Trash2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, File, FileText, Folder, FolderOpen, Link2, Plus, ScanText, Search, Sigma, Trash2, TriangleAlert, X } from "lucide-react";
 import type { DateiEintrag, InventarEintrag, KursLink, ModulZustand } from "../../../shared/types";
 import { api, useStore } from "../../store";
 import { groesse } from "../../format";
 import { OrdnerDrop } from "../../components/OrdnerDrop";
 
 export function MaterialTab({ m }: { m: ModulZustand }) {
-  const { zustand, zeige } = useStore();
+  const { zustand, zeige, setzeFormelblatt } = useStore();
+  const fb = m.formelblatt;
+  const setFb = (p: string | null) => setzeFormelblatt(m.id, p);
   const [baum, setBaum] = useState<DateiEintrag[] | null>(null);
   const [filter, setFilter] = useState("");
   const [weitereOffen, setWeitereOffen] = useState(false);
@@ -81,7 +83,7 @@ export function MaterialTab({ m }: { m: ModulZustand }) {
         ) : material.length ? (
           <div className="rounded-xl border border-line bg-panel py-1.5">
             {(f ? material.filter(passt) : material).map((e) => (
-              <Knoten key={e.pfad} e={e} tiefe={0} filter={f} passt={passt} inv={m.inventar ? inv : null} onDatei={(p) => zeige([{ modul: m.id, pfad: p }])} />
+              <Knoten key={e.pfad} e={e} tiefe={0} filter={f} passt={passt} inv={m.inventar ? inv : null} fb={fb} setFb={setFb} onDatei={(p) => zeige([{ modul: m.id, pfad: p }])} />
             ))}
           </div>
         ) : null}
@@ -99,6 +101,8 @@ function Knoten({
   filter,
   passt,
   inv,
+  fb,
+  setFb,
   onDatei,
 }: {
   e: DateiEintrag;
@@ -106,19 +110,43 @@ function Knoten({
   filter: string;
   passt: (e: DateiEintrag) => boolean;
   inv: Map<string, InventarEintrag> | null;
+  fb: ModulZustand["formelblatt"];
+  setFb: (p: string | null) => void;
   onDatei: (p: string) => void;
 }) {
   const [offen, setOffen] = useState(tiefe === 0);
   const istOffen = offen || !!filter;
-  if (e.typ === "datei")
+  if (e.typ === "datei") {
+    const istFb = fb?.pfad === e.pfad;
+    const pdf = /\.pdf$/i.test(e.name);
     return (
-      <button onClick={() => onDatei(e.pfad)} className="flex w-full items-center gap-2.5 py-1.5 pr-4 text-left text-[0.86rem] hover:bg-panel-2" style={{ paddingLeft: 16 + tiefe * 18 }}>
-        <File size={14} className="shrink-0 text-text-3" />
-        <span className="min-w-0 flex-1 truncate">{e.name}</span>
-        {inv ? <InventarMarke d={inv.get(e.pfad)} /> : null}
-        <span className="tabular w-16 shrink-0 text-right text-[0.76rem] text-text-3">{groesse(e.groesse ?? 0)}</span>
-      </button>
+      <div className="group flex items-center hover:bg-panel-2">
+        <button onClick={() => onDatei(e.pfad)} className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left text-[0.86rem]" style={{ paddingLeft: 16 + tiefe * 18 }}>
+          <File size={14} className="shrink-0 text-text-3" />
+          <span className="min-w-0 flex-1 truncate">{e.name}</span>
+          {istFb ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[0.72rem] text-accent" title={fb!.quelle === "erkannt" ? "Automatisch als Formelblatt erkannt" : "Von dir als Formelblatt festgelegt"}>
+              <Sigma size={11} /> Formelblatt{fb!.quelle === "erkannt" ? " (erkannt)" : ""}
+            </span>
+          ) : null}
+          {inv ? <InventarMarke d={inv.get(e.pfad)} /> : null}
+          <span className="tabular w-16 shrink-0 text-right text-[0.76rem] text-text-3">{groesse(e.groesse ?? 0)}</span>
+        </button>
+        <span className="w-8 shrink-0 pr-2 text-right">
+          {pdf && !(istFb && fb!.quelle === "erkannt") ? (
+            <button
+              onClick={() => setFb(istFb ? null : e.pfad)}
+              className={`rounded-md p-1 text-text-3 hover:bg-hover hover:text-text focus-visible:opacity-100 ${istFb ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+              title={istFb ? "Festlegung aufheben (wieder automatisch erkennen)" : "Als Formelblatt festlegen"}
+              aria-label={istFb ? "Formelblatt-Festlegung aufheben" : `${e.name} als Formelblatt festlegen`}
+            >
+              {istFb ? <X size={13} /> : <Sigma size={13} />}
+            </button>
+          ) : null}
+        </span>
+      </div>
     );
+  }
   const kinder = (e.kinder ?? []).filter((k) => !filter || passt(k));
   return (
     <div>
@@ -127,7 +155,7 @@ function Knoten({
         <span className="flex-1 truncate">{e.name}</span>
         <span className="text-[0.76rem] text-text-3">{e.kinder?.length ?? 0}</span>
       </button>
-      {istOffen ? kinder.map((k) => <Knoten key={k.pfad} e={k} tiefe={tiefe + 1} filter={filter} passt={passt} inv={inv} onDatei={onDatei} />) : null}
+      {istOffen ? kinder.map((k) => <Knoten key={k.pfad} e={k} tiefe={tiefe + 1} filter={filter} passt={passt} inv={inv} fb={fb} setFb={setFb} onDatei={onDatei} />) : null}
     </div>
   );
 }

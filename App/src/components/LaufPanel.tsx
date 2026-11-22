@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Circle, CircleDot, Loader2, PauseCircle, Play, Square, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Circle, CircleDot, Loader2, PauseCircle, Play, Square, TriangleAlert, MessageSquareText } from "lucide-react";
 import type { Lauf } from "../../shared/types";
 import { useStore } from "../store";
 import { Knopf } from "./ui";
@@ -75,6 +75,15 @@ export function LaufPanel({ lauf }: { lauf: Lauf }) {
           </Knopf>
         ) : null}
       </header>
+      {lauf.anweisung ? (
+        <div className="flex gap-2 border-b border-line px-5 py-2.5 text-[0.82rem]">
+          <MessageSquareText size={14} className="mt-0.5 shrink-0 text-accent" />
+          <div className="min-w-0">
+            <span className="text-text-3">Zusatzanweisung: </span>
+            <span className="whitespace-pre-wrap text-text-2">{lauf.anweisung}</span>
+          </div>
+        </div>
+      ) : null}
       <div className="grid gap-0 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
         <div className="border-b border-line px-5 py-3 md:border-b-0 md:border-r">
           <div className="mb-2 text-xs font-medium text-text-3">Schritte</div>

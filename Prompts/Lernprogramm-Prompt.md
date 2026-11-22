@@ -58,6 +58,23 @@
 Freie Formulierungen ordnet Claude dem passenden Befehl zu. Fehlt der Modulpfad und gibt es nur ein
 passendes Modul, gilt dieses.
 
+### 1.1 Zusatzanweisung
+
+Auf den Befehl kann eine **Zusatzanweisung** des Nutzers folgen (im Dashboard: Feld „Zusatzanweisung
+für den nächsten Lauf“; im Auftrag zwischen `<<<` und `>>>`). Sie gilt nur für diesen einen Lauf.
+- **Sie hat Vorrang bei Umfang, Reihenfolge und Schwerpunkt.** Beispiel: „Nimm nur die drei neuen
+  Übungen, analysiere sie und tausche sie gegen alte Blätter aus“ → nur diese Dateien einlesen, nur die
+  Einheiten ändern, in denen ein gleichwertiges altes Blatt steht; alle übrigen Punkte aus
+  `aenderungen.json` bleiben liegen.
+- **Sie hebt nicht auf:** Datenkontrakt (Abschnitt 5), ID-Regeln, Validierung, die Dateien, die nur das
+  Dashboard schreibt, sowie Quellenpflicht und Annahmen-Kennzeichnung. Verlangt sie etwas davon, die
+  nächstbeste regelkonforme Umsetzung wählen und das in der Zusammenfassung sagen.
+- Ist sie mehrdeutig, die engere Auslegung wählen (weniger ändern) und sie unter **Annahmen** nennen.
+- **Dokumentieren:** die Anweisung wörtlich im CHANGELOG-Eintrag dieses Laufs. Bei Planänderungen in
+  `strategie` → **Änderungen** als eigene Zeile „Zusatzanweisung → Maßnahme“; Punkte aus
+  `aenderungen.json`, die deswegen nicht bearbeitet wurden, mit „nicht bearbeitet (Zusatzanweisung)“
+  aufführen – das Dashboard zeigt sie beim nächsten Aktualisieren wieder an.
+
 ---
 
 ## 2 — Eingaben, die Claude liest
@@ -676,6 +693,8 @@ ein „Aktualisieren" braucht. Pläne nur nach Zustimmung ändern.
 - [ ] `strategie` enthält Pensum mit Rechnung, Reihenfolge, Termine, Prüfungstaktik, Annahmen.
 - [ ] `strategie` und `anhang` vorhanden; Markdown-Formeln stehen in `$…$`; keine Zweitfassung des Plans erzeugt; `.tmp/` aufgeräumt.
 - [ ] Anki: GUIDs mit Modul-Präfix, keine doppelten GUIDs, `anki`-Befehl ohne Fehler.
+- [ ] Mit Zusatzanweisung: Umfang eingehalten, Anweisung wörtlich im CHANGELOG, nicht Bearbeitetes
+      unter **Änderungen** als „nicht bearbeitet (Zusatzanweisung)“ aufgeführt.
 - [ ] Nur `Aktualisieren`: jede Zeile aus `aenderungen.json` in **Änderungen** beantwortet; jede geänderte
       oder neue Einheit trägt `aenderung` mit der neuen Version; alle anderen künftigen Einheiten sind
       unverändert (Vergleich mit der Fassung in `99_Archiv/`).

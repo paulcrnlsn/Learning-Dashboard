@@ -298,6 +298,8 @@ export interface ModulZustand {
   inventar: Inventar | null;
   /** Eigene Links zum Kurs (Moodle usw.), vom Dashboard in 00_Status/links.json */
   links: KursLink[];
+  /** Formelblatt/Formelsammlung des Kurses: von dir festgelegt (links.json) oder automatisch erkannt */
+  formelblatt: { pfad: string; quelle: "festgelegt" | "erkannt" } | null;
   /** Größe und Änderungszeit je Material-Datei (für den Vergleich mit dem letzten Plan) */
   materialInfo: { pfad: string; groesse: number; geaendert: number }[];
   /** Material-Dateien, die nur Zeitstempel/Größe, aber nicht den Inhalt (SHA-256) seit dem Plan geändert haben */
@@ -351,6 +353,8 @@ export interface KursLink {
 export interface KursLinks {
   schema: "lerndashboard/links@1";
   links: KursLink[];
+  /** Pfad des Formelblatts relativ zum Modulordner, wenn von Hand festgelegt */
+  formelblatt?: string;
   aktualisiert?: string;
 }
 
@@ -373,6 +377,8 @@ export interface Lauf {
   limit?: string; // Meldung des Nutzungslimits
   fortsetzen_um?: number; // geplanter automatischer Neustart (ms)
   todos?: { text: string; status: string }[];
+  /** Freitext-Zusatzanweisung des Nutzers für genau diesen Lauf */
+  anweisung?: string;
   ergebnis?: string;
   kosten_usd?: number;
 }

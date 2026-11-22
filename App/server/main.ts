@@ -6,11 +6,11 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { AppZustand, Auftrag, FortschrittOp } from "../shared/types";
 import { alleEinheiten, aufgabeMitKey } from "../shared/logik";
-import { dateibaum, scanAlles } from "./scan";
+import { dateibaum, scanAlles, scanModul } from "./scan";
 import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
 import { ankiNormalisieren, ankiStapel } from "../shared/anki";
 import os from "node:os";
-import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder, setNachErfolg } from "./claude";
+import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder, setNachErfolg, ANWEISUNG_MAX } from "./claude";
 import { aenderungenErmitteln, aenderungenSchreiben, planBasisSchreiben, startBasisSichern } from "./basis";
 import { aktiverPlan } from "../shared/aenderungen";
 
@@ -120,10 +120,12 @@ async function starten() {
     }, 250);
   });
   laeufeLaden(root, moduleDir, zustand.einstellungen.claude.modell || undefined);
-  setNachErfolg((modulId, auftrag) => {
+  setNachErfolg((modulId, auftrag, anweisung) => {
     if (auftrag === "vorbereiten") return;
-    planBasisSchreiben(moduleDir, modulId).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
+    planBasisSchreiben(moduleDir, modulId, !!anweisung).catch((e) => console.error("Bezugsstand nicht gespeichert:", e));
   });
+  // Sicherheitsnetz: ein einzelner fehlerhafter Request darf den Dienst nicht beenden
+  process.on("unhandledRejection", (e) => console.error("Unbehandelter Fehler:", e));
   process.on("SIGINT", () => (alleAbbrechen(), process.exit(0)));
   process.on("SIGTERM", () => (alleAbbrechen(), process.exit(0)));
 
@@ -205,7 +207,7 @@ async function starten() {
       if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
         const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
         const o = modulOrdner(teile.shift());
-        return dateiSenden(req, res, sichererPfad(o, teile.join("/")));
+        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")));
       }
 
       if (p === "/api/kalender.ics" && req.method === "GET") {
@@ -266,11 +268,11 @@ async function starten() {
         }
         if (p === "/api/links") {
           const o = modulOrdner(body.modul);
-          const links = await linksSpeichern(o, body.links);
+          const r = await linksSpeichern(o, { links: body.links, formelblatt: body.formelblatt });
           const idx = zustand.module.findIndex((m) => m.ordner === o);
-          if (idx !== -1) zustand.module[idx] = { ...zustand.module[idx], links };
+          if (idx !== -1) zustand.module[idx] = await scanModul(moduleDir, path.basename(o));
           meldeZustand();
-          return senden(res, 200, { ok: true, links });
+          return senden(res, 200, { ok: true, ...r });
         }
         if (p === "/api/anki-oeffnen") {
           // Normalisierte Kopie in einen temporären Ordner schreiben und mit Anki öffnen → Import-Dialog
@@ -310,7 +312,8 @@ async function starten() {
             // Auch „Komplett neu planen“ bekommt die Änderungsliste – der bisherige Plan ist dort Ausgangsmaterial
             if (aktiverPlan(mz)) await aenderungenSchreiben(o, mz);
           }
-          const lauf = laufStarten({ root, modulId: path.basename(o), modulOrdner: o, auftrag, modell: zustand.einstellungen.claude.modell || undefined });
+          const anweisung = typeof body.anweisung === "string" && body.anweisung.trim() ? body.anweisung.trim().slice(0, ANWEISUNG_MAX) : undefined;
+          const lauf = laufStarten({ root, modulId: path.basename(o), modulOrdner: o, auftrag, anweisung, modell: zustand.einstellungen.claude.modell || undefined });
           return senden(res, 200, { ok: true, lauf });
         }
         if (p === "/api/claude/fortsetzen") {
@@ -383,7 +386,7 @@ async function starten() {
         if (p.startsWith("/pdfjs/") || p.startsWith("/assets/")) return senden(res, 404, { fehler: "nicht gefunden" });
         datei = path.join(clientDir, "index.html");
       }
-      return dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
+      return await dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
     } catch (e: any) {
       const status = e.status ?? 500;
       if (status === 500) console.error(e);
@@ -504,12 +507,12 @@ async function dateiSenden(req: http.IncomingMessage, res: http.ServerResponse, 
       }
       res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${ende}/${st.size}`, "Content-Length": ende - start + 1 });
       if (req.method === "HEAD") return res.end();
-      return fs.createReadStream(abs, { start, end: ende }).pipe(res);
+      return void fs.createReadStream(abs, { start, end: ende }).on("error", () => res.destroy()).pipe(res);
     }
   }
   res.writeHead(200, { ...headers, "Content-Length": st.size });
   if (req.method === "HEAD") return res.end();
-  fs.createReadStream(abs).pipe(res);
+  fs.createReadStream(abs).on("error", () => res.destroy()).pipe(res);
 }
 
 /* ---------------- iCalendar-Feed ---------------- */

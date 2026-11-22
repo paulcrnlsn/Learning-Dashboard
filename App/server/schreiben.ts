@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { Einstellungen, Fortschritt, FortschrittOp, KursLink, Planung } from "../shared/types";
-import { normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung } from "../shared/validate";
+import { normalizeEinstellungen, normalizeFormelblatt, normalizeFortschritt, normalizeLinks, normalizePlanung } from "../shared/validate";
 import { ankiNormalisieren } from "../shared/anki";
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
@@ -71,13 +71,21 @@ export async function planungSpeichern(modulOrdner: string, roh: unknown): Promi
 }
 
 /** Eigene Kurs-Links (Moodle usw.) – bewusst nicht in planung.json, damit ein neuer Link keinen Neuplan auslöst */
-export async function linksSpeichern(modulOrdner: string, roh: unknown): Promise<KursLink[]> {
+/** Kurs-Einstellungen in links.json: Links und festgelegtes Formelblatt. Nicht übergebene Teile bleiben. */
+export async function linksSpeichern(modulOrdner: string, neu: { links?: unknown; formelblatt?: unknown }): Promise<{ links: KursLink[]; formelblatt?: string }> {
   const datei = path.join(modulOrdner, PFADE.links);
   return seriell(datei, async () => {
-    const links = normalizeLinks(roh);
-    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links };
+    let alt: any = {};
+    try {
+      alt = JSON.parse(await fsp.readFile(datei, "utf8"));
+    } catch {
+      /* noch keine Datei */
+    }
+    const links = neu.links !== undefined ? normalizeLinks(neu.links) : normalizeLinks(alt);
+    const formelblatt = neu.formelblatt !== undefined ? normalizeFormelblatt(neu.formelblatt) : normalizeFormelblatt(alt.formelblatt);
+    const aus = { schema: "lerndashboard/links@1", hinweis: "Wird vom Lerndashboard geschrieben (Tab Material).", aktualisiert: jetzt(), links, ...(formelblatt ? { formelblatt } : {}) };
     await atomarSchreiben(datei, JSON.stringify(aus, null, 2) + "\n");
-    return links;
+    return { links, formelblatt };
   });
 }
 
