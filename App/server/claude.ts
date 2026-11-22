@@ -10,10 +10,22 @@ import { PFADE } from "./scan";
 
 const HOME = os.homedir();
 
+/** Datenordner von mise (Standard ~/.local/share/mise) */
+const miseDaten = () => process.env.MISE_DATA_DIR || path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local/share"), "mise");
+
+/**
+ * Suchpfad für claude und seine Werkzeuge. Der Hintergrunddienst (launchd) lädt keine Shell-Konfiguration,
+ * deshalb stehen hier die üblichen Installationsorte – auch Versionsmanager wie mise und asdf (deren Shims
+ * lösen die global eingestellte Version auf, auch für node/python, die claude selbst aufruft).
+ */
 export function suchPfad(): string {
   const extra = [
     path.dirname(process.execPath), // node für npm-installierte claude-Version
     path.join(HOME, ".local/bin"),
+    path.join(miseDaten(), "shims"),
+    path.join(HOME, ".asdf/shims"),
+    path.join(HOME, ".bun/bin"),
+    path.join(HOME, "Library/pnpm"),
     path.join(HOME, ".claude/local"),
     path.join(HOME, ".npm-global/bin"),
     path.join(HOME, ".volta/bin"),
@@ -29,23 +41,88 @@ export function suchPfad(): string {
 let info: ClaudeInfo = { verfuegbar: false };
 export const claudeInfo = () => info;
 
-export async function claudeSuchen(): Promise<ClaudeInfo> {
-  const kandidaten = [process.env.LERNDASHBOARD_CLAUDE, ...suchPfad().split(":").map((d) => path.join(d, "claude"))].filter(Boolean) as string[];
-  for (const k of kandidaten) {
+/** Direkt installierte mise-Versionen (falls keine Shims): installs/<tool mit „claude“>/<version>/[bin/]claude, neueste zuerst */
+async function miseInstallationen(): Promise<string[]> {
+  const basis = path.join(miseDaten(), "installs");
+  const out: string[] = [];
+  let tools: string[] = [];
+  try {
+    tools = (await fsp.readdir(basis)).filter((t) => /claude/i.test(t) && !/codex/i.test(t));
+  } catch {
+    return out;
+  }
+  const semver = (v: string) => v.split(/[.-]/).map((x) => Number(x) || 0);
+  for (const t of tools) {
+    let versionen: string[] = [];
     try {
-      await fsp.access(k, fs.constants.X_OK);
+      versionen = (await fsp.readdir(path.join(basis, t))).filter((v) => /^\d/.test(v));
     } catch {
       continue;
     }
-    const version = await new Promise<string | null>((ok) =>
-      execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15000 }, (err, out) => ok(err ? null : String(out).trim())),
-    );
-    if (version) {
-      info = { verfuegbar: true, pfad: k, version, ...(await anmeldung(k)) };
-      return info;
+    versionen.sort((a, b) => {
+      const x = semver(a), y = semver(b);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
+      return 0;
+    });
+    for (const v of versionen) out.push(path.join(basis, t, v, "bin", "claude"), path.join(basis, t, v, "claude"));
+  }
+  return out;
+}
+
+/** Letzter Ausweg: die Login-Shell fragen (lädt .zprofile/.zshrc, also auch mise/asdf/nvm-Aktivierung) */
+function ausShell(): Promise<string | null> {
+  const shell = process.env.SHELL && fs.existsSync(process.env.SHELL) ? process.env.SHELL : fs.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/bash";
+  return new Promise((ok) =>
+    execFile(shell, ["-ilc", "command -v claude"], { timeout: 10000, env: { ...process.env, PATH: suchPfad() } }, (_err, out) => {
+      const zeile = String(out ?? "")
+        .split("\n")
+        .map((z) => z.trim())
+        .reverse()
+        .find((z) => z.startsWith("/") && z.endsWith("claude"));
+      ok(zeile ?? null);
+    }),
+  );
+}
+
+async function pruefe(k: string): Promise<string | null> {
+  try {
+    await fsp.access(k, fs.constants.X_OK);
+  } catch {
+    return null;
+  }
+  return new Promise<string | null>((ok) =>
+    execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15000 }, (err, out) => ok(err ? null : String(out).trim() || null)),
+  );
+}
+
+/** @param festgelegt Pfad aus den Einstellungen (hat Vorrang) */
+export async function claudeSuchen(festgelegt?: string): Promise<ClaudeInfo> {
+  if (festgelegt?.startsWith("~/")) festgelegt = path.join(HOME, festgelegt.slice(2));
+  const ausPfad = suchPfad().split(":").map((d) => path.join(d, "claude"));
+  const stufen: (() => Promise<(string | undefined)[]>)[] = [
+    async () => [festgelegt, process.env.LERNDASHBOARD_CLAUDE],
+    async () => ausPfad,
+    miseInstallationen,
+    async () => [(await ausShell()) ?? undefined],
+  ];
+  const geprueft = new Set<string>();
+  for (const stufe of stufen) {
+    for (const k of await stufe()) {
+      if (!k || geprueft.has(k)) continue;
+      geprueft.add(k);
+      const version = await pruefe(k);
+      if (version) {
+        info = { verfuegbar: true, pfad: k, version, ...(await anmeldung(k)) };
+        return info;
+      }
     }
   }
-  info = { verfuegbar: false, fehler: "Claude Code (CLI „claude“) wurde nicht gefunden." };
+  info = {
+    verfuegbar: false,
+    fehler: festgelegt
+      ? `Unter dem eingetragenen Pfad (${festgelegt}) und an den üblichen Orten wurde kein lauffähiges „claude“ gefunden.`
+      : "Claude Code (CLI „claude“) wurde nicht gefunden – auch nicht über mise, asdf oder die Login-Shell. Pfad in den Einstellungen eintragen (Terminal: which claude).",
+  };
   return info;
 }
 

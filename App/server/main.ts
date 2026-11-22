@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { AppZustand, Auftrag, FortschrittOp } from "../shared/types";
 import { alleEinheiten, aufgabeMitKey } from "../shared/logik";
-import { dateibaum, scanAlles, scanModul } from "./scan";
+import { dateibaum, scanAlles, scanModul, leseEinstellungen } from "./scan";
 import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
 import { ankiNormalisieren, ankiStapel } from "../shared/anki";
 import os from "node:os";
@@ -103,7 +103,7 @@ async function starten() {
   const clientDir = path.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;
 
-  await claudeSuchen();
+  await claudeSuchen((await leseEinstellungen(root)).claude.pfad || undefined);
   const scan = async (): Promise<AppZustand> => ({ ...(await scanAlles(root, moduleDir)), claude: claudeInfo(), laeufe: [] });
   let zustand: AppZustand = await scan();
   let stand = 1;
@@ -292,7 +292,9 @@ async function starten() {
           return senden(res, 200, { ok: true });
         }
         if (p === "/api/einstellungen") {
+          const vorher = zustand.einstellungen.claude.pfad ?? "";
           zustand.einstellungen = await einstellungenSpeichern(root, body.einstellungen);
+          if ((zustand.einstellungen.claude.pfad ?? "") !== vorher) await claudeSuchen(zustand.einstellungen.claude.pfad || undefined);
           meldeZustand();
           return senden(res, 200, { ok: true, einstellungen: zustand.einstellungen });
         }
@@ -327,7 +329,7 @@ async function starten() {
           return senden(res, 200, { ok: laufAbbrechen(String(body.modul ?? "")) });
         }
         if (p === "/api/claude/suchen") {
-          const info = await claudeSuchen();
+          const info = await claudeSuchen(zustand.einstellungen.claude.pfad || undefined);
           meldeZustand();
           return senden(res, 200, info);
         }

@@ -137,6 +137,8 @@ export interface Einstellungen {
   claude: {
     modell?: string; // "" = Standard der Claude-Code-Installation
     projekt_url?: string;
+    /** Optional: fester Pfad zu claude, falls die automatische Suche ihn nicht findet */
+    pfad?: string;
   };
   aktualisiert?: string;
 }

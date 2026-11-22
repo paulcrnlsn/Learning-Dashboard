@@ -466,7 +466,8 @@ function normalizeEinstellungen(v) {
     schema: "lerndashboard/einstellungen@1",
     claude: {
       modell: typeof v.claude?.modell === "string" && /^[\w.-]{0,60}$/.test(v.claude.modell) ? v.claude.modell : "",
-      projekt_url: typeof v.claude?.projekt_url === "string" && /^https:\/\/claude\.ai\//.test(v.claude.projekt_url) ? v.claude.projekt_url.slice(0, 300) : ""
+      projekt_url: typeof v.claude?.projekt_url === "string" && /^https:\/\/claude\.ai\//.test(v.claude.projekt_url) ? v.claude.projekt_url.slice(0, 300) : "",
+      pfad: typeof v.claude?.pfad === "string" && /^(\/|~\/)[^\0\n]{0,500}$/.test(v.claude.pfad.trim()) ? v.claude.pfad.trim() : ""
     },
     ...typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}
   };
@@ -1036,11 +1037,16 @@ import os from "node:os";
 import path3 from "node:path";
 import { execFile, spawn } from "node:child_process";
 var HOME = os.homedir();
+var miseDaten = () => process.env.MISE_DATA_DIR || path3.join(process.env.XDG_DATA_HOME || path3.join(HOME, ".local/share"), "mise");
 function suchPfad() {
   const extra = [
     path3.dirname(process.execPath),
     // node für npm-installierte claude-Version
     path3.join(HOME, ".local/bin"),
+    path3.join(miseDaten(), "shims"),
+    path3.join(HOME, ".asdf/shims"),
+    path3.join(HOME, ".bun/bin"),
+    path3.join(HOME, "Library/pnpm"),
     path3.join(HOME, ".claude/local"),
     path3.join(HOME, ".npm-global/bin"),
     path3.join(HOME, ".volta/bin"),
@@ -1054,23 +1060,76 @@ function suchPfad() {
 }
 var info = { verfuegbar: false };
 var claudeInfo = () => info;
-async function claudeSuchen() {
-  const kandidaten = [process.env.LERNDASHBOARD_CLAUDE, ...suchPfad().split(":").map((d) => path3.join(d, "claude"))].filter(Boolean);
-  for (const k of kandidaten) {
+async function miseInstallationen() {
+  const basis = path3.join(miseDaten(), "installs");
+  const out = [];
+  let tools = [];
+  try {
+    tools = (await fsp3.readdir(basis)).filter((t) => /claude/i.test(t) && !/codex/i.test(t));
+  } catch {
+    return out;
+  }
+  const semver = (v) => v.split(/[.-]/).map((x) => Number(x) || 0);
+  for (const t of tools) {
+    let versionen = [];
     try {
-      await fsp3.access(k, fs4.constants.X_OK);
+      versionen = (await fsp3.readdir(path3.join(basis, t))).filter((v) => /^\d/.test(v));
     } catch {
       continue;
     }
-    const version = await new Promise(
-      (ok) => execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15e3 }, (err, out) => ok(err ? null : String(out).trim()))
-    );
-    if (version) {
-      info = { verfuegbar: true, pfad: k, version, ...await anmeldung(k) };
-      return info;
+    versionen.sort((a, b) => {
+      const x = semver(a), y = semver(b);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
+      return 0;
+    });
+    for (const v of versionen) out.push(path3.join(basis, t, v, "bin", "claude"), path3.join(basis, t, v, "claude"));
+  }
+  return out;
+}
+function ausShell() {
+  const shell = process.env.SHELL && fs4.existsSync(process.env.SHELL) ? process.env.SHELL : fs4.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/bash";
+  return new Promise(
+    (ok) => execFile(shell, ["-ilc", "command -v claude"], { timeout: 1e4, env: { ...process.env, PATH: suchPfad() } }, (_err, out) => {
+      const zeile = String(out ?? "").split("\n").map((z) => z.trim()).reverse().find((z) => z.startsWith("/") && z.endsWith("claude"));
+      ok(zeile ?? null);
+    })
+  );
+}
+async function pruefe(k) {
+  try {
+    await fsp3.access(k, fs4.constants.X_OK);
+  } catch {
+    return null;
+  }
+  return new Promise(
+    (ok) => execFile(k, ["--version"], { env: { ...process.env, PATH: suchPfad() }, timeout: 15e3 }, (err, out) => ok(err ? null : String(out).trim() || null))
+  );
+}
+async function claudeSuchen(festgelegt) {
+  if (festgelegt?.startsWith("~/")) festgelegt = path3.join(HOME, festgelegt.slice(2));
+  const ausPfad = suchPfad().split(":").map((d) => path3.join(d, "claude"));
+  const stufen = [
+    async () => [festgelegt, process.env.LERNDASHBOARD_CLAUDE],
+    async () => ausPfad,
+    miseInstallationen,
+    async () => [await ausShell() ?? void 0]
+  ];
+  const geprueft = /* @__PURE__ */ new Set();
+  for (const stufe of stufen) {
+    for (const k of await stufe()) {
+      if (!k || geprueft.has(k)) continue;
+      geprueft.add(k);
+      const version = await pruefe(k);
+      if (version) {
+        info = { verfuegbar: true, pfad: k, version, ...await anmeldung(k) };
+        return info;
+      }
     }
   }
-  info = { verfuegbar: false, fehler: "Claude Code (CLI \u201Eclaude\u201C) wurde nicht gefunden." };
+  info = {
+    verfuegbar: false,
+    fehler: festgelegt ? `Unter dem eingetragenen Pfad (${festgelegt}) und an den \xFCblichen Orten wurde kein lauff\xE4higes \u201Eclaude\u201C gefunden.` : "Claude Code (CLI \u201Eclaude\u201C) wurde nicht gefunden \u2013 auch nicht \xFCber mise, asdf oder die Login-Shell. Pfad in den Einstellungen eintragen (Terminal: which claude)."
+  };
   return info;
 }
 function anmeldung(pfad) {
@@ -1687,7 +1746,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
 }
 
 // shared/version.ts
-var VERSION = "2.9.0";
+var VERSION = "2.9.1";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1767,7 +1826,7 @@ async function starten() {
   const host = "127.0.0.1";
   const clientDir = path5.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;
-  await claudeSuchen();
+  await claudeSuchen((await leseEinstellungen(root)).claude.pfad || void 0);
   const scan = async () => ({ ...await scanAlles(root, moduleDir), claude: claudeInfo(), laeufe: [] });
   let zustand = await scan();
   let stand = 1;
@@ -1945,7 +2004,9 @@ data: ${stand}
           return senden(res, 200, { ok: true });
         }
         if (p === "/api/einstellungen") {
+          const vorher = zustand.einstellungen.claude.pfad ?? "";
           zustand.einstellungen = await einstellungenSpeichern(root, body.einstellungen);
+          if ((zustand.einstellungen.claude.pfad ?? "") !== vorher) await claudeSuchen(zustand.einstellungen.claude.pfad || void 0);
           meldeZustand();
           return senden(res, 200, { ok: true, einstellungen: zustand.einstellungen });
         }
@@ -1979,7 +2040,7 @@ data: ${stand}
           return senden(res, 200, { ok: laufAbbrechen(String(body.modul ?? "")) });
         }
         if (p === "/api/claude/suchen") {
-          const info2 = await claudeSuchen();
+          const info2 = await claudeSuchen(zustand.einstellungen.claude.pfad || void 0);
           meldeZustand();
           return senden(res, 200, info2);
         }

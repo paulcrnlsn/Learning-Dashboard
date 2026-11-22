@@ -390,6 +390,7 @@ export function normalizeEinstellungen(v: any): Einstellungen {
     claude: {
       modell: typeof v.claude?.modell === "string" && /^[\w.-]{0,60}$/.test(v.claude.modell) ? v.claude.modell : "",
       projekt_url: typeof v.claude?.projekt_url === "string" && /^https:\/\/claude\.ai\//.test(v.claude.projekt_url) ? v.claude.projekt_url.slice(0, 300) : "",
+      pfad: typeof v.claude?.pfad === "string" && /^(\/|~\/)[^\0\n]{0,500}$/.test(v.claude.pfad.trim()) ? v.claude.pfad.trim() : "",
     },
     ...(typeof v.aktualisiert === "string" ? { aktualisiert: v.aktualisiert } : {}),
   };

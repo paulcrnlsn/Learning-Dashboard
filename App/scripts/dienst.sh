@@ -62,7 +62,7 @@ start() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>LERNDASHBOARD_DIENST</key><string>1</string>
-    <key>PATH</key><string>$(xml "$(dirname "$NODE")"):$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$(xml "$(dirname "$NODE")"):$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

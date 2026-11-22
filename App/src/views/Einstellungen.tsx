@@ -66,7 +66,8 @@ export function EinstellungenAnsicht() {
             {!c.verfuegbar ? (
               <>
                 <div>Nicht gefunden.</div>
-                <div className="mt-1 text-[0.82rem] text-text-2">
+                {c.fehler ? <div className="mt-1 text-[0.82rem] text-text-2">{c.fehler}</div> : null}
+                <div className="mt-1 text-[0.82rem] text-text-3">
                   Installieren mit <code className="rounded bg-panel-2 px-1">curl -fsSL https://claude.ai/install.sh | bash</code>, dann einmal <code className="rounded bg-panel-2 px-1">claude</code> im Terminal starten und mit deinem Claude-Konto anmelden.
                 </div>
               </>
@@ -100,6 +101,21 @@ export function EinstellungenAnsicht() {
               { wert: "opus", label: "Opus" },
               { wert: "sonnet", label: "Sonnet" },
             ]}
+          />
+        </div>
+        <div className="mt-5">
+          <div className="mb-1.5 text-[0.8rem] text-text-2">
+            Pfad zu Claude Code{" "}
+            <span className="ml-1 text-text-3">
+              optional – nur falls die automatische Suche (PATH, Homebrew, mise, asdf, Login-Shell) nichts findet; im Terminal: <code className="rounded bg-panel-2 px-1">which claude</code>
+            </span>
+          </div>
+          <input
+            value={e.claude.pfad ?? ""}
+            onChange={(ev) => aendern((x) => ({ ...x, claude: { ...x.claude, pfad: ev.target.value.trim() } }))}
+            placeholder="automatisch"
+            spellCheck={false}
+            className={`${eingabeKlasse} w-full font-mono text-[0.84rem]`}
           />
         </div>
         <div className="mt-5">
