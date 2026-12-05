@@ -4,6 +4,20 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* Tailwind 4 setzt bei Buttons keinen Zeiger mehr – für alles Klickbare wieder einschalten */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary,
+  label[for],
+  select:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  input[type="file"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
 /* Dunkel ist Standard, Hell optional */
 :root {
   --bg: #0f1217;
