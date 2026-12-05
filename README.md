@@ -48,7 +48,7 @@ sich auch unter **Einstellungen** im Dashboard festlegen.
 
 ## Ablauf
 
-1. **Ordner hineinziehen** – auf das Plus in der Seitenleiste oder die Startseite. Der Inhalt wird
+1. **Ordner hineinziehen** – auf das Plus in der Seitenleiste oder die Startseite (oder „Ordner auswählen“). Der Inhalt wird
    nach `Module/<Fach>/Material/` kopiert; alle Fächer liegen zentral in `Module/`.
 2. **Analyse starten** (Tab Planung) – Claude liest alles ein, erkennt Themen, Termine und Hilfsmittel.
 3. **Themen einschätzen und festlegen, wann du lernst** – Termine, Lerntage, Dauer pro Termin,
@@ -111,6 +111,7 @@ und andere Markdown-Dateien druckst du über das Drucker-Symbol in der Vorschau.
 - **`Lerndashboard starten.command`** (Doppelklick): startet das Dashboard als Hintergrunddienst und
   öffnet `http://localhost:4747`. Das Terminalfenster kann danach geschlossen werden – das Dashboard
   läuft weiter, auch nach einem Neustart des Macs. Läuft noch eine ältere Version, wird sie ersetzt.
+  Ordner verschoben oder umbenannt? Einfach erneut doppelklicken, dann zeigt der Dienst auf den neuen Ort.
 - **`Lerndashboard stoppen.command`**: beendet das Dashboard und meldet den Dienst ab. Alternativ
   Einstellungen → Dashboard-Dienst → Beenden.
 - Status im Terminal: `bash App/scripts/dienst.sh status`. Protokoll: `~/Library/Logs/Lerndashboard.log`.
@@ -138,8 +139,9 @@ Tab Planung, abbrechen ist jederzeit möglich, Protokolle liegen in `Lernprogram
   Nutzungslimits des Abos – es entstehen keine API-Kosten. Nur bei Anmeldung mit API-Schlüssel wird nach
   Verbrauch abgerechnet; die Einstellungen zeigen, welche Anmeldung aktiv ist.
 - Der Lauf darf ohne Rückfrage Dateien im Projektordner bearbeiten und eine feste Liste von
-  Befehlen ausführen (u. a. `pdftotext`, `ocrmypdf`, `pdflatex`, `python3`, der Validator). Alles
-  andere lehnt Claude Code ab. Liste: `App/server/claude.ts`.
+  Befehlen ausführen (u. a. `pdftotext`, `ocrmypdf`, `pdflatex`, `python3`, `cp`, `mv`, der Validator);
+  andere Befehle lehnt Claude Code ab. Liste: `App/server/claude.ts`. Weil `python3` dabei ist, kann ein
+  Lauf faktisch beliebigen Code ausführen – lege nur Material in `Module/`, dem du vertraust.
 - Ohne `poppler`/`ocrmypdf` liest Claude PDFs mit seinem eigenen Lesewerkzeug. LaTeX wird nicht benötigt.
 - **Unterbrechungen:** Erreicht ein Lauf dein Nutzungslimit, wird er pausiert und zur angegebenen
   Reset-Zeit automatisch in derselben Claude-Code-Session fortgesetzt (`--resume`), ohne von vorn zu
@@ -207,7 +209,8 @@ pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndash
   wird gemerkt), springt in jedem Browser auf die richtige Seite und hält Aufgabe und Lösung gleichzeitig
   geladen. Schlägt er bei einer Datei fehl, übernimmt automatisch der eingebaute Browser-Betrachter.
   „Vorschau" (macOS-App) öffnet die Datei immer auf Seite 1.
-- Stoppst du das Dashboard während eines Claude-Laufs, bricht der Lauf ab.
+- Stoppst du das Dashboard während eines Claude-Laufs, wird der Lauf pausiert und beim nächsten Start
+  automatisch fortgesetzt. Wer das nicht will: im Tab Planung „Nicht fortsetzen“.
 
 ## Lizenz
 

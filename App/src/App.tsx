@@ -31,7 +31,12 @@ export function App() {
       </div>
     );
 
-  if (route.name === "druck") return <Druck id={route.id} pfad={route.pfad} />;
+  if (route.name === "druck")
+    return (
+      <Fehlergrenze>
+        <Druck id={route.id} pfad={route.pfad} />
+      </Fehlergrenze>
+    );
 
   // Server neuer als die geladene Oberfläche (nach einem Update): einfach neu laden
   if (zustand && zustand.version && neuer(zustand.version, VERSION) && einmalNeuLaden(zustand.version)) return null;
@@ -51,7 +56,9 @@ export function App() {
 
   return (
     <div className="flex min-h-screen">
-      <Seitenleiste />
+      <Fehlergrenze>
+        <Seitenleiste />
+      </Fehlergrenze>
       <main className="min-w-0 flex-1 px-4 pb-24 pt-6 sm:px-8 lg:px-12">
         <MobilNav />
         <Fehlergrenze schluessel={location.hash}>
@@ -66,7 +73,9 @@ export function App() {
         )}
         </Fehlergrenze>
       </main>
-      <Viewer />
+      <Fehlergrenze>
+        <Viewer />
+      </Fehlergrenze>
       <Toasts />
     </div>
   );
@@ -90,7 +99,7 @@ function MobilNav() {
 
 function Seitenleiste() {
   const route = useRoute();
-  const { zustand, verbunden, laeufe } = useStore();
+  const { zustand, verbunden, laeufe, toast } = useStore();
   const [neu, setNeu] = useState(false);
   const [hell, setHell] = useState(() => {
     try {
@@ -131,7 +140,7 @@ function Seitenleiste() {
         <span className="text-xs font-medium text-text-3">Module</span>
         <span className="flex items-center">
           {zustand?.plattform === "darwin" ? (
-            <button onClick={() => api("/api/module-oeffnen", {}).catch(() => undefined)} title="Ordner Module im Finder öffnen" aria-label="Ordner Module im Finder öffnen" className="rounded-md p-1 text-text-3 hover:bg-hover hover:text-text">
+            <button onClick={() => api("/api/module-oeffnen", {}).catch((e) => toast(e.message, "fehler"))} title="Ordner Module im Finder öffnen" aria-label="Ordner Module im Finder öffnen" className="rounded-md p-1 text-text-3 hover:bg-hover hover:text-text">
               <FolderOpen size={15} />
             </button>
           ) : null}

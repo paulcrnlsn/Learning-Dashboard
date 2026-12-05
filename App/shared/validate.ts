@@ -81,7 +81,7 @@ class Sammler {
     if (typeof ref !== "object" || ref === null) return this.fehler(pfad, "muss ein Objekt {pfad, seite?} sein");
     this.str(ref, "pfad", pfad);
     if (typeof ref.pfad === "string") {
-      if (ref.pfad.startsWith("/") || ref.pfad.includes("..")) this.fehler(`${pfad}.pfad`, "Pfad muss relativ zum Modulordner sein (ohne / am Anfang und ohne ..)");
+      if (ref.pfad.startsWith("/") || ref.pfad.split("/").includes("..")) this.fehler(`${pfad}.pfad`, "Pfad muss relativ zum Modulordner sein (ohne / am Anfang und ohne ..)");
       else if (dateiExistiert && !dateiExistiert(ref.pfad)) this.warnung(`${pfad}.pfad`, `Datei nicht gefunden: ${ref.pfad}`);
     }
     if (ref.seite !== undefined && (!Number.isInteger(ref.seite) || ref.seite < 1)) this.fehler(`${pfad}.seite`, "muss eine ganze Zahl ≥ 1 sein");

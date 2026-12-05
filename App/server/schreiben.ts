@@ -118,8 +118,15 @@ export async function einstellungenSpeichern(root: string, roh: unknown): Promis
 }
 
 export async function modulAnlegen(moduleDir: string, nameRoh: string) {
-  const name = nameRoh.trim().replace(/\s+/g, " ");
-  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._()&+-]{0,60}$/u.test(name)) throw new Error("Ungültiger Name (Buchstaben, Ziffern, Leerzeichen, - _ . erlaubt)");
+  // Ordnernamen wie „Mathe für Inf., WS 24/25“ bereinigen statt ablehnen (NFC: Finder liefert Umlaute zerlegt)
+  const name = nameRoh
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N} ._()&+-]+/gu, "-")
+    .replace(/\s+/g, " ")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .slice(0, 61)
+    .trim();
+  if (!name) throw new Error("Ungültiger Name – der Ordnername braucht mindestens einen Buchstaben oder eine Ziffer");
   const ordner = path.join(moduleDir, name);
   if (fs.existsSync(ordner)) return name; // existiert schon: einfach weiterverwenden (z. B. für Uploads)
   await fsp.mkdir(path.join(ordner, PFADE.material), { recursive: true });
@@ -129,7 +136,8 @@ export async function modulAnlegen(moduleDir: string, nameRoh: string) {
 
 const MAX_UPLOAD = 1024 * 1024 * 1024; // 1 GB pro Datei
 
-/** Datei-Upload (roher Body) nach <Modul>/Material/<rel>; überschreibt nie, hängt bei Konflikt (2) an. */
+/** Datei-Upload (roher Body) nach <Modul>/Material/<rel>; überschreibt nie. Gleich große Datei am selben Ort = schon da
+ *  (z. B. denselben Ordner erneut abgelegt), sonst wird (2) angehängt. */
 export async function dateiHochladen(modulOrdner: string, rel: string, req: IncomingMessage): Promise<string> {
   const teile = rel.split("/").filter((t) => t && t !== "." && t !== "..");
   if (!teile.length || teile.some((t) => t.startsWith(".") || t.length > 200)) throw Object.assign(new Error("ungültiger Dateipfad"), { status: 400 });
@@ -139,7 +147,12 @@ export async function dateiHochladen(modulOrdner: string, rel: string, req: Inco
   const laenge = Number(req.headers["content-length"] ?? 0);
   if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu groß (max. 1 GB)"), { status: 413 });
   await fsp.mkdir(path.dirname(ziel), { recursive: true });
-  if (fs.existsSync(ziel)) {
+  const vorhanden = await fsp.stat(ziel).catch(() => null);
+  if (vorhanden?.isFile() && laenge > 0 && vorhanden.size === laenge) {
+    req.resume(); // Body verwerfen
+    return path.relative(modulOrdner, ziel).split(path.sep).join("/");
+  }
+  if (vorhanden) {
     const ext = path.extname(ziel);
     const stamm = ziel.slice(0, ziel.length - ext.length);
     let n = 2;

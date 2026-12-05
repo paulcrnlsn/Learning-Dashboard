@@ -4,10 +4,12 @@
 #                       Läuft danach im Hintergrund weiter, auch nach Neustart des Macs, bis „stop“.
 #   dienst.sh stop    – beendet den Dienst und meldet ihn ab.
 #   dienst.sh status
+#   dienst.sh run     – (intern, von launchd) sucht Node bei jedem Start neu und startet den Server
 set -u
 PORT="${LERNDASHBOARD_PORT:-4747}"
 LABEL="de.lerndashboard"
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$APP_DIR/.." || exit 1   # Wurzelordner: dort liegt mise.toml
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/Lerndashboard.log"
 DOMAIN="gui/$(id -u)"
@@ -37,9 +39,21 @@ alte_prozesse_beenden() {
 
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+node_pruefen() {
+  NODE="$(finde_node)" || { echo "Node.js nicht gefunden. Bitte Node 20 oder neuer installieren (siehe README)."; exit 1; }
+  "$NODE" -e 'process.exit(parseInt(process.versions.node) < 20 ? 1 : 0)' 2>/dev/null ||
+    { echo "Node.js unter $NODE ist zu alt oder startet nicht ($("$NODE" -v 2>&1)). Bitte Node 20 oder neuer installieren."; exit 1; }
+}
+
+run() {
+  node_pruefen
+  exec "$NODE" "$APP_DIR/dist/lerndashboard.mjs" serve --port "$PORT"
+}
+
 start() {
-  NODE="$(finde_node)" || { echo "Node.js nicht gefunden. Bitte Node 20 oder neuer installieren (https://nodejs.org)."; exit 1; }
+  node_pruefen
   SOLL="$("$NODE" "$APP_DIR/dist/lerndashboard.mjs" --version)"
+  [ -n "$SOLL" ] || { echo "Node ($NODE) kann das Dashboard nicht starten."; exit 1; }
   IST="$(laufende_version)"
   if [ "$IST" = "$SOLL" ] && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
     echo "Lerndashboard $SOLL läuft bereits im Hintergrund."
@@ -51,6 +65,7 @@ start() {
     echo "Port $PORT ist von einem anderen Programm belegt:"; lsof -nP -iTCP:$PORT -sTCP:LISTEN; exit 1
   fi
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  : > "$LOG"   # frisches Protokoll, damit bei Fehlern die aktuelle Ursache oben steht
   cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,16 +74,16 @@ start() {
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$(xml "$NODE")</string>
-    <string>$(xml "$APP_DIR/dist/lerndashboard.mjs")</string>
-    <string>serve</string>
-    <string>--port</string>
-    <string>$PORT</string>
+    <string>/bin/bash</string>
+    <string>$(xml "$APP_DIR/scripts/dienst.sh")</string>
+    <string>run</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$APP_DIR")</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>LERNDASHBOARD_DIENST</key><string>1</string>
+    <key>LERNDASHBOARD_PORT</key><string>$PORT</string>
+    <key>LERNDASHBOARD_NODE</key><string>$(xml "${LERNDASHBOARD_NODE:-}")</string>
     <key>PATH</key><string>$(xml "$(dirname "$NODE")"):$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
@@ -79,11 +94,15 @@ start() {
 </plist>
 PL
   launchctl bootstrap "$DOMAIN" "$PLIST" || { echo "Start fehlgeschlagen. Protokoll: $LOG"; exit 1; }
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 120); do   # bis 30 s: der erste Start sucht Claude Code und liest alle Module
     [ "$(laufende_version)" = "$SOLL" ] && { echo "Lerndashboard $SOLL läuft im Hintergrund: $URL"; open "$URL"; return 0; }
     sleep 0.25
   done
-  echo "Der Dienst antwortet nicht. Letzte Zeilen aus $LOG:"; tail -n 20 "$LOG"; exit 1
+  echo "Der Dienst antwortet nicht. Letzte Zeilen aus $LOG:"; tail -n 20 "$LOG"
+  echo
+  echo "Häufige Ursachen: Ordner liegt unter Schreibtisch/Dokumente/iCloud (macOS sperrt den Zugriff),"
+  echo "Node wurde entfernt, oder der Ordner wurde verschoben – dann diese Datei einfach erneut starten."
+  exit 1
 }
 
 stop() {
@@ -102,6 +121,7 @@ status() {
 case "${1:-start}" in
   start) start ;;
   stop) stop ;;
+  run) run ;;
   status) status ;;
-  *) echo "Aufruf: dienst.sh start|stop|status"; exit 2 ;;
+  *) echo "Aufruf: dienst.sh start|stop|status|run"; exit 2 ;;
 esac

@@ -186,7 +186,7 @@ var Sammler = class {
     if (typeof ref !== "object" || ref === null) return this.fehler(pfad, "muss ein Objekt {pfad, seite?} sein");
     this.str(ref, "pfad", pfad);
     if (typeof ref.pfad === "string") {
-      if (ref.pfad.startsWith("/") || ref.pfad.includes("..")) this.fehler(`${pfad}.pfad`, "Pfad muss relativ zum Modulordner sein (ohne / am Anfang und ohne ..)");
+      if (ref.pfad.startsWith("/") || ref.pfad.split("/").includes("..")) this.fehler(`${pfad}.pfad`, "Pfad muss relativ zum Modulordner sein (ohne / am Anfang und ohne ..)");
       else if (dateiExistiert && !dateiExistiert(ref.pfad)) this.warnung(`${pfad}.pfad`, `Datei nicht gefunden: ${ref.pfad}`);
     }
     if (ref.seite !== void 0 && (!Number.isInteger(ref.seite) || ref.seite < 1)) this.fehler(`${pfad}.seite`, "muss eine ganze Zahl \u2265 1 sein");
@@ -541,13 +541,13 @@ function ankiNormalisieren(eingabe, modulId) {
     const m = /^#([^:]+):(.*)$/.exec(zeilen[i]);
     if (m) kopf.set(m[1].trim().toLowerCase(), m[2].trim());
   }
-  const sepRoh = kopf.get("separator") ?? "tab";
+  const sepRoh = kopf.get("separator") || "tab";
   const sep = TRENNER[sepRoh.toLowerCase()] ?? sepRoh;
   const spalte = (k) => {
     const n = Number(kopf.get(k));
     return Number.isInteger(n) && n > 0 ? n - 1 : -1;
   };
-  let reihen = zeilen.slice(i).filter((z) => z.trim() !== "").map((z) => z.split(sep));
+  let reihen = zerlege(zeilen.slice(i).join("\n"), sep);
   let guidS = spalte("guid column");
   let tagsS = spalte("tags column");
   let deckS = spalte("deck column");
@@ -588,7 +588,8 @@ function ankiNormalisieren(eingabe, modulId) {
     `#tags column:${tagsS + 1}`,
     `#deck column:${deckS + 1}`
   ];
-  const text = [...kopfAus, ...reihen.map((r) => r.map((f) => f.replace(/[\t\n]/g, " ")).join("	"))].join("\n") + "\n";
+  const umbruch = kopf.get("html") === "false" ? " " : "<br>";
+  const text = [...kopfAus, ...reihen.map((r) => r.map((f) => f.replace(/\t/g, " ").replace(/\n/g, umbruch)).join("	"))].join("\n") + "\n";
   return {
     text,
     karten: reihen.length,
@@ -597,10 +598,96 @@ function ankiNormalisieren(eingabe, modulId) {
     ohnePraefix
   };
 }
+function zerlege(text, sep) {
+  const reihen = [];
+  let reihe = [];
+  let feld = "";
+  let zitat = false;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (zitat) {
+      if (c === '"' && text[k + 1] === '"') feld += '""', k++;
+      else feld += c, zitat = c !== '"';
+    } else if (c === '"' && feld.trim() === "") feld += c, zitat = true;
+    else if (text.startsWith(sep, k)) reihe.push(feld), feld = "", k += sep.length - 1;
+    else if (c === "\n") reihe.push(feld), reihen.push(reihe), reihe = [], feld = "";
+    else feld += c;
+  }
+  reihe.push(feld);
+  reihen.push(reihe);
+  return reihen.filter((r) => r.join("").trim() !== "");
+}
 function hash(s) {
   let h = 2166136261;
   for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619);
   return (h >>> 0).toString(36);
+}
+
+// shared/ops.ts
+var jetzt = () => {
+  const d = /* @__PURE__ */ new Date();
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(off / 60)}:${pad(off % 60)}`;
+};
+var heute = () => jetzt().slice(0, 10);
+var STATUS = ["erledigt", "schwer", "uebersprungen"];
+var STUFEN = ["nie", "unsicher", "mit_anleitung", "sicher"];
+function wendeOpAn(f, op) {
+  switch (op.op) {
+    case "aufgabe": {
+      if (typeof op.key !== "string" || !op.key.includes("/")) throw new Error("ung\xFCltiger Schl\xFCssel");
+      if (op.status === null) {
+        delete f.aufgaben[op.key];
+      } else {
+        if (!STATUS.includes(op.status)) throw new Error("ung\xFCltiger Status");
+        const alt = f.aufgaben[op.key];
+        f.aufgaben[op.key] = {
+          status: op.status,
+          am: jetzt(),
+          ...op.minuten !== void 0 ? { minuten: Math.max(0, Math.round(op.minuten)) } : alt?.minuten ? { minuten: alt.minuten } : {},
+          ...op.notiz !== void 0 ? op.notiz ? { notiz: String(op.notiz).slice(0, 2e3) } : {} : alt?.notiz ? { notiz: alt.notiz } : {}
+        };
+      }
+      break;
+    }
+    case "minuten": {
+      const alt = f.aufgaben[op.key];
+      const minuten = Math.max(0, Math.round((alt?.minuten ?? 0) + op.minuten));
+      if (alt) f.aufgaben[op.key] = { ...alt, minuten };
+      else throw new Error("Minuten nur f\xFCr abgehakte Aufgaben \u2013 Status mitsenden");
+      break;
+    }
+    case "verschieben": {
+      if (!isValidDate(op.von)) throw new Error("ung\xFCltiges von-Datum");
+      if (op.nach === null || op.nach === op.von) delete f.verschiebungen[op.key];
+      else {
+        if (!isValidDate(op.nach)) throw new Error("ung\xFCltiges nach-Datum");
+        f.verschiebungen[op.key] = { von: op.von, nach: op.nach, am: jetzt() };
+      }
+      break;
+    }
+    case "thema": {
+      if (!STUFEN.includes(op.stufe)) throw new Error("ung\xFCltige Stufe");
+      const verlauf = f.themen[op.id] ?? [];
+      const h = heute();
+      if (verlauf.length && verlauf[verlauf.length - 1].am === h) verlauf[verlauf.length - 1] = { stufe: op.stufe, am: h };
+      else verlauf.push({ stufe: op.stufe, am: h });
+      f.themen[op.id] = verlauf;
+      break;
+    }
+    case "abschluss": {
+      if (op.am === null) delete f.abgeschlossen;
+      else if (isValidDate(op.am)) f.abgeschlossen = op.am;
+      else throw new Error("ung\xFCltiges Datum");
+      break;
+    }
+    default:
+      throw new Error("unbekannte Operation");
+  }
+  f.aktualisiert = jetzt();
+  return f;
 }
 
 // server/hash.ts
@@ -703,7 +790,7 @@ async function scanModul(moduleDir2, id) {
   else if (!mj.fehlt) {
     const pr = validateModul(mj.daten, PFADE.modul, existiert);
     probleme.push(...pr);
-    if (mj.daten && typeof mj.daten === "object" && typeof mj.daten.titel === "string") modul = mj.daten;
+    if (mj.daten && typeof mj.daten === "object" && typeof mj.daten.titel === "string") modul = robustesModul(mj.daten);
   }
   const plaene = [];
   const planDir = path.join(ordner, PFADE.planDir);
@@ -724,9 +811,7 @@ async function scanModul(moduleDir2, id) {
     probleme.push(...pr);
     const d = pj.daten;
     if (d && typeof d === "object" && Array.isArray(d.einheiten) && typeof d.id === "string") {
-      const einheiten = d.einheiten.filter(
-        (e) => e && typeof e.id === "string" && typeof e.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.datum)
-      );
+      const einheiten = d.einheiten.filter((e) => e && typeof e.id === "string" && typeof e.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.datum)).map((e) => ({ ...e, themen: texte(e.themen), aufgaben: objekte(e.aufgaben)?.filter((a) => typeof a.id === "string").map((a) => ({ ...a, themen: texte(a.themen) })) }));
       plaene.push({ ...d, titel: d.titel ?? d.id, zeitraum: d.zeitraum ?? { start: "", ende: "" }, einheiten });
     }
   }
@@ -737,7 +822,7 @@ async function scanModul(moduleDir2, id) {
   let planung = null;
   const pj2 = await leseJson(path.join(ordner, PFADE.planung));
   if (pj2.fehler) probleme.push({ datei: PFADE.planung, meldung: pj2.fehler, schwere: "fehler" });
-  else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+  else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, heute());
   const materialFlach = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 }));
   const materialPfade = materialFlach.map((e) => e.pfad);
   const materialInfo = materialFlach.map((e) => ({ pfad: e.pfad, groesse: e.groesse ?? 0, geaendert: Math.round(e.geaendert ?? 0) }));
@@ -808,6 +893,20 @@ async function scanModul(moduleDir2, id) {
     probleme
   };
 }
+var objekte = (x) => Array.isArray(x) ? x.filter((y) => y && typeof y === "object") : void 0;
+var texte = (x) => Array.isArray(x) ? x.filter((y) => typeof y === "string") : void 0;
+var termineMitDatum = (x) => objekte(x)?.filter((t) => typeof t.datum === "string");
+function robustesModul(d) {
+  const a = d.analyse && typeof d.analyse === "object" ? d.analyse : void 0;
+  return {
+    ...d,
+    termine: termineMitDatum(d.termine),
+    themen: objekte(d.themen)?.filter((t) => typeof t.id === "string").map((t) => ({ ...t, voraussetzungen: texte(t.voraussetzungen), kernkompetenzen: texte(t.kernkompetenzen), dokumente: objekte(t.dokumente) })),
+    dokumente: objekte(d.dokumente),
+    links: objekte(d.links),
+    analyse: a && { ...a, stand: typeof a.stand === "string" ? a.stand : "", termine: termineMitDatum(a.termine), hinweise: texte(a.hinweise) }
+  };
+}
 async function leseEinstellungen(root2) {
   const r = await leseJson(path.join(root2, PFADE.einstellungen));
   return normalizeEinstellungen(r.daten);
@@ -828,75 +927,6 @@ import fs3 from "node:fs";
 import fsp2 from "node:fs/promises";
 import path2 from "node:path";
 import { pipeline } from "node:stream/promises";
-
-// shared/ops.ts
-var jetzt = () => {
-  const d = /* @__PURE__ */ new Date();
-  const off = -d.getTimezoneOffset();
-  const sign = off >= 0 ? "+" : "-";
-  const pad = (n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(off / 60)}:${pad(off % 60)}`;
-};
-var heute = () => jetzt().slice(0, 10);
-var STATUS = ["erledigt", "schwer", "uebersprungen"];
-var STUFEN = ["nie", "unsicher", "mit_anleitung", "sicher"];
-function wendeOpAn(f, op) {
-  switch (op.op) {
-    case "aufgabe": {
-      if (typeof op.key !== "string" || !op.key.includes("/")) throw new Error("ung\xFCltiger Schl\xFCssel");
-      if (op.status === null) {
-        delete f.aufgaben[op.key];
-      } else {
-        if (!STATUS.includes(op.status)) throw new Error("ung\xFCltiger Status");
-        const alt = f.aufgaben[op.key];
-        f.aufgaben[op.key] = {
-          status: op.status,
-          am: jetzt(),
-          ...op.minuten !== void 0 ? { minuten: Math.max(0, Math.round(op.minuten)) } : alt?.minuten ? { minuten: alt.minuten } : {},
-          ...op.notiz !== void 0 ? op.notiz ? { notiz: String(op.notiz).slice(0, 2e3) } : {} : alt?.notiz ? { notiz: alt.notiz } : {}
-        };
-      }
-      break;
-    }
-    case "minuten": {
-      const alt = f.aufgaben[op.key];
-      const minuten = Math.max(0, Math.round((alt?.minuten ?? 0) + op.minuten));
-      if (alt) f.aufgaben[op.key] = { ...alt, minuten };
-      else throw new Error("Minuten nur f\xFCr abgehakte Aufgaben \u2013 Status mitsenden");
-      break;
-    }
-    case "verschieben": {
-      if (!isValidDate(op.von)) throw new Error("ung\xFCltiges von-Datum");
-      if (op.nach === null || op.nach === op.von) delete f.verschiebungen[op.key];
-      else {
-        if (!isValidDate(op.nach)) throw new Error("ung\xFCltiges nach-Datum");
-        f.verschiebungen[op.key] = { von: op.von, nach: op.nach, am: jetzt() };
-      }
-      break;
-    }
-    case "thema": {
-      if (!STUFEN.includes(op.stufe)) throw new Error("ung\xFCltige Stufe");
-      const verlauf = f.themen[op.id] ?? [];
-      const h = heute();
-      if (verlauf.length && verlauf[verlauf.length - 1].am === h) verlauf[verlauf.length - 1] = { stufe: op.stufe, am: h };
-      else verlauf.push({ stufe: op.stufe, am: h });
-      f.themen[op.id] = verlauf;
-      break;
-    }
-    case "abschluss": {
-      if (op.am === null) delete f.abgeschlossen;
-      else if (isValidDate(op.am)) f.abgeschlossen = op.am;
-      else throw new Error("ung\xFCltiges Datum");
-      break;
-    }
-    default:
-      throw new Error("unbekannte Operation");
-  }
-  f.aktualisiert = jetzt();
-  return f;
-}
-
-// server/schreiben.ts
 var ketten = /* @__PURE__ */ new Map();
 function seriell(schluessel, fn) {
   const vorher = ketten.get(schluessel) ?? Promise.resolve();
@@ -991,8 +1021,8 @@ async function einstellungenSpeichern(root2, roh) {
   });
 }
 async function modulAnlegen(moduleDir2, nameRoh) {
-  const name = nameRoh.trim().replace(/\s+/g, " ");
-  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._()&+-]{0,60}$/u.test(name)) throw new Error("Ung\xFCltiger Name (Buchstaben, Ziffern, Leerzeichen, - _ . erlaubt)");
+  const name = nameRoh.normalize("NFC").replace(/[^\p{L}\p{N} ._()&+-]+/gu, "-").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+/u, "").slice(0, 61).trim();
+  if (!name) throw new Error("Ung\xFCltiger Name \u2013 der Ordnername braucht mindestens einen Buchstaben oder eine Ziffer");
   const ordner = path2.join(moduleDir2, name);
   if (fs3.existsSync(ordner)) return name;
   await fsp2.mkdir(path2.join(ordner, PFADE.material), { recursive: true });
@@ -1009,7 +1039,12 @@ async function dateiHochladen(modulOrdner, rel, req) {
   const laenge = Number(req.headers["content-length"] ?? 0);
   if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu gro\xDF (max. 1 GB)"), { status: 413 });
   await fsp2.mkdir(path2.dirname(ziel), { recursive: true });
-  if (fs3.existsSync(ziel)) {
+  const vorhanden = await fsp2.stat(ziel).catch(() => null);
+  if (vorhanden?.isFile() && laenge > 0 && vorhanden.size === laenge) {
+    req.resume();
+    return path2.relative(modulOrdner, ziel).split(path2.sep).join("/");
+  }
+  if (vorhanden) {
     const ext = path2.extname(ziel);
     const stamm = ziel.slice(0, ziel.length - ext.length);
     let n = 2;
@@ -1230,7 +1265,9 @@ function speichere(l, modulOrdner) {
   try {
     fs4.mkdirSync(path3.dirname(zustandsDatei(modulOrdner)), { recursive: true });
     const { ereignisse, ...rest } = l;
-    fs4.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+    const tmp = zustandsDatei(modulOrdner) + ".tmp";
+    fs4.writeFileSync(tmp, JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+    fs4.renameSync(tmp, zustandsDatei(modulOrdner));
   } catch {
   }
 }
@@ -1244,7 +1281,7 @@ function resetZeit(text, jetzt2 = /* @__PURE__ */ new Date()) {
   if (ampm === "am" && h === 12) h = 0;
   const d = new Date(jetzt2);
   d.setHours(h, min, 0, 0);
-  if (d.getTime() <= jetzt2.getTime()) d.setDate(d.getDate() + 1);
+  if (d.getTime() < jetzt2.getTime() - 15 * 6e4) d.setDate(d.getDate() + 1);
   return d.getTime();
 }
 var istLimit = (t) => /(session|usage|rate|weekly)\s+limit|limit reached|hit your .*limit/i.test(t);
@@ -1253,6 +1290,7 @@ function planeFortsetzung(l) {
   clearTimeout(timer.get(l.modul));
   if (l.status !== "pausiert" || !l.fortsetzen_um) return;
   const warte = Math.max(3e3, l.fortsetzen_um - Date.now());
+  if (warte > 6e4) return void timer.set(l.modul, setTimeout(() => planeFortsetzung(l), 6e4));
   timer.set(
     l.modul,
     setTimeout(() => {
@@ -1316,7 +1354,7 @@ function werkzeugText(name, input, root2) {
 function laufStarten(opts) {
   if (!info.verfuegbar || !info.pfad) throw Object.assign(new Error("Claude Code ist nicht verf\xFCgbar"), { status: 501 });
   const alt = laeufe.get(opts.modulId);
-  if (alt?.status === "laeuft") throw Object.assign(new Error("F\xFCr dieses Modul l\xE4uft bereits ein Auftrag"), { status: 409 });
+  if (alt?.status === "laeuft" || prozesse.has(opts.modulId)) throw Object.assign(new Error("F\xFCr dieses Modul l\xE4uft bereits ein Auftrag (oder wird gerade beendet)"), { status: 409 });
   clearTimeout(timer.get(opts.modulId));
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
   const befehl2 = `${BEFEHL_WORT[opts.auftrag]} Module/${opts.modulId}`;
@@ -1356,7 +1394,7 @@ function laufStarten(opts) {
   speichere(lauf, opts.modulOrdner);
   const logDir = path3.join(opts.modulOrdner, PFADE.laeufe);
   fs4.mkdirSync(logDir, { recursive: true });
-  const stempel = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const stempel = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 19);
   const log = fs4.createWriteStream(path3.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
   const kind = spawn(info.pfad, args2, {
     cwd: opts.root,
@@ -1433,7 +1471,7 @@ function laufStarten(opts) {
   });
   kind.on("close", (code, signal) => {
     log.end();
-    prozesse.delete(opts.modulId);
+    if (prozesse.get(opts.modulId) === kind) prozesse.delete(opts.modulId);
     lauf.ende = Date.now();
     if (lauf.status === "abgebrochen") {
       ereignis("info", "Abgebrochen.");
@@ -1617,16 +1655,16 @@ function aenderungenBerechnen(m, heute2, jetzt2 = (/* @__PURE__ */ new Date()).t
   }
   let rahmenDetails = [];
   let rahmenGeaendert = false;
-  const texte = [];
+  const texte2 = [];
   if (basis?.planung && m.planung) {
     rahmenDetails = rahmenDiff(basis.planung, m.planung);
     rahmenGeaendert = rahmenDetails.length > 0;
     for (const feld of ["hinweise", "hilfsmittel_detail"]) {
       const vorher = (basis.planung[feld] ?? "").trim();
       const jetztT = (m.planung[feld] ?? "").trim();
-      if (vorher !== jetztT) texte.push({ feld, vorher, jetzt: jetztT });
+      if (vorher !== jetztT) texte2.push({ feld, vorher, jetzt: jetztT });
     }
-  } else if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) {
+  } else if (m.planung?.aktualisiert && spaeter(m.planung.aktualisiert, plan.basis?.planung ?? plan.erstellt)) {
     rahmenGeaendert = true;
     rahmenDetails = ["Rahmen nach dem Plan gespeichert \u2013 fr\xFChere Werte unbekannt, bitte mit dem Plan abgleichen"];
   }
@@ -1681,13 +1719,17 @@ function aenderungenBerechnen(m, heute2, jetzt2 = (/* @__PURE__ */ new Date()).t
     plan: { id: plan.id, version: plan.version, erstellt: plan.erstellt },
     basis_bekannt: !!basis,
     material: { neu, geaendert, entfernt },
-    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails, ...texte.length ? { texte } : {} },
+    rahmen: { geaendert: rahmenGeaendert, details: rahmenDetails, ...texte2.length ? { texte: texte2 } : {} },
     einschaetzung,
     fortschritt: { erledigt, schwer, uebersprungen, rueckstand, verschoben },
     analyse_neuer: analyseNeuer,
     anlass,
     zusammenfassung: z
   };
+}
+function spaeter(a, b) {
+  const x = Date.parse(a), y = Date.parse(b ?? "");
+  return Number.isNaN(y) || !Number.isNaN(x) && x > y + 6e4;
 }
 
 // server/basis.ts
@@ -1746,7 +1788,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
 }
 
 // shared/version.ts
-var VERSION = "2.9.2";
+var VERSION = "2.10.0";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1926,7 +1968,7 @@ data: ${stand}
       if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
         const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
         const o = modulOrdner(teile.shift());
-        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")));
+        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")), "no-cache", true);
       }
       if (p === "/api/kalender.ics" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache" });
@@ -2018,6 +2060,7 @@ data: ${stand}
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
+          if (!claudeInfo().verfuegbar) await claudeSuchen(zustand.einstellungen.claude.pfad || void 0);
           const mz = zustand.module.find((x) => x.ordner === o);
           let auftrag = body.auftrag === "planen" || body.auftrag === "aktualisieren" ? body.auftrag : "vorbereiten";
           if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen";
@@ -2174,7 +2217,7 @@ var MIME = {
   ".ico": "image/x-icon",
   ".wasm": "application/wasm"
 };
-async function dateiSenden(req, res, abs, cache2 = "no-cache") {
+async function dateiSenden(req, res, abs, cache2 = "no-cache", material = false) {
   let st;
   try {
     st = await fsp5.stat(abs);
@@ -2189,7 +2232,8 @@ async function dateiSenden(req, res, abs, cache2 = "no-cache") {
     "Cache-Control": cache2,
     "Last-Modified": st.mtime.toUTCString(),
     "X-Mtime": String(st.mtimeMs),
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path5.basename(abs))}`
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path5.basename(abs))}`,
+    ...material && /html|svg|xml/.test(typ) ? { "Content-Security-Policy": "sandbox" } : {}
   };
   const range = req.headers.range;
   if (range) {

@@ -15,12 +15,17 @@ export class Fehlergrenze extends Component<{ children: ReactNode; schluessel?: 
       <div className="mx-auto max-w-xl rounded-2xl border border-bad/40 bg-panel p-6">
         <h1 className="text-lg font-semibold">Diese Ansicht konnte nicht geladen werden</h1>
         <p className="mt-2 text-sm text-text-2">
-          Meist läuft noch eine ältere Version des Servers. Führe <b className="text-text">Lerndashboard starten.command</b> aus – es ersetzt die alte Version automatisch – und lade die Seite neu.
+          Oft hilft Neuladen. Bleibt der Fehler, enthält wahrscheinlich eine von Claude geschriebene Datei einen Fehler – „Erneut analysieren“ bzw. „Lernplan aktualisieren“ unter Planung lässt Claude sie korrigieren. Nach einem Update: <b className="text-text">Lerndashboard starten.command</b> erneut ausführen.
         </p>
         <pre className="mt-3 overflow-x-auto rounded-lg bg-panel-2 p-3 text-xs text-bad">{this.state.fehler.message}</pre>
-        <button onClick={() => location.reload()} className="mt-4 h-9 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent">
-          Neu laden
-        </button>
+        <div className="mt-4 flex gap-2">
+          <button onClick={() => location.reload()} className="h-9 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent">
+            Neu laden
+          </button>
+          <a href="#/" onClick={() => this.setState({ fehler: null })} className="grid h-9 place-items-center rounded-lg border border-line px-3.5 text-sm">
+            Zur Startseite
+          </a>
+        </div>
       </div>
     );
   }

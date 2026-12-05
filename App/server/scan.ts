@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DateiEintrag, Einstellungen, Inventar, Modul, ModulZustand, Plan, PlanBasis, Planung, Problem } from "../shared/types";
 import { formelblattFinden, normalizeFormelblatt, normalizeEinstellungen, normalizeFortschritt, normalizeLinks, normalizePlanung, validateInventar, validateModul, validatePlan, validatePlanIdsAcross } from "../shared/validate";
 import { ankiNormalisieren } from "../shared/anki";
+import { heute } from "../shared/ops";
 import { sha256 } from "./hash";
 
 export const PFADE = {
@@ -99,7 +100,7 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     const pr = validateModul(mj.daten, PFADE.modul, existiert);
     probleme.push(...pr);
     // Auch bei Warnungen/kleineren Fehlern anzeigen, solange die Grundstruktur passt
-    if (mj.daten && typeof mj.daten === "object" && typeof (mj.daten as any).titel === "string") modul = mj.daten as Modul;
+    if (mj.daten && typeof mj.daten === "object" && typeof (mj.daten as any).titel === "string") modul = robustesModul(mj.daten);
   }
 
   const plaene: Plan[] = [];
@@ -123,9 +124,9 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     const d = pj.daten as any;
     // Nur Pläne mit valider Grundstruktur übernehmen; fehlerhafte Einheiten werden herausgefiltert
     if (d && typeof d === "object" && Array.isArray(d.einheiten) && typeof d.id === "string") {
-      const einheiten = d.einheiten.filter(
-        (e: any) => e && typeof e.id === "string" && typeof e.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.datum),
-      );
+      const einheiten = d.einheiten
+        .filter((e: any) => e && typeof e.id === "string" && typeof e.datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.datum))
+        .map((e: any) => ({ ...e, themen: texte(e.themen), aufgaben: objekte(e.aufgaben)?.filter((a) => typeof a.id === "string").map((a) => ({ ...a, themen: texte(a.themen) })) }));
       plaene.push({ ...d, titel: d.titel ?? d.id, zeitraum: d.zeitraum ?? { start: "", ende: "" }, einheiten });
     }
   }
@@ -138,7 +139,7 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
   let planung: Planung | null = null;
   const pj2 = await leseJson(path.join(ordner, PFADE.planung));
   if (pj2.fehler) probleme.push({ datei: PFADE.planung, meldung: pj2.fehler, schwere: "fehler" });
-  else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, new Date().toISOString().slice(0, 10));
+  else if (!pj2.fehlt) planung = normalizePlanung(pj2.daten, heute());
 
   const materialFlach = flach(await walk(path.join(ordner, PFADE.material), ordner, { maxTiefe: 8 }));
   const materialPfade = materialFlach.map((e) => e.pfad);
@@ -218,6 +219,26 @@ export async function scanModul(moduleDir: string, id: string): Promise<ModulZus
     planBasis,
     hatLernprogramm,
     probleme,
+  };
+}
+
+/* Listen aus Claudes JSON so zurechtstutzen, dass die Oberfläche nie an einem Tippfehler abstürzt.
+   Der Validator meldet dieselben Stellen weiterhin als Fehler, damit Claude sie korrigiert. */
+const objekte = (x: unknown): any[] | undefined => (Array.isArray(x) ? x.filter((y) => y && typeof y === "object") : undefined);
+const texte = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.filter((y) => typeof y === "string") : undefined);
+const termineMitDatum = (x: unknown) => objekte(x)?.filter((t) => typeof t.datum === "string");
+
+function robustesModul(d: any): Modul {
+  const a = d.analyse && typeof d.analyse === "object" ? d.analyse : undefined;
+  return {
+    ...d,
+    termine: termineMitDatum(d.termine),
+    themen: objekte(d.themen)
+      ?.filter((t) => typeof t.id === "string")
+      .map((t) => ({ ...t, voraussetzungen: texte(t.voraussetzungen), kernkompetenzen: texte(t.kernkompetenzen), dokumente: objekte(t.dokumente) })),
+    dokumente: objekte(d.dokumente),
+    links: objekte(d.links),
+    analyse: a && { ...a, stand: typeof a.stand === "string" ? a.stand : "", termine: termineMitDatum(a.termine), hinweise: texte(a.hinweise) },
   };
 }
 

@@ -31,7 +31,7 @@ function startwerte(m: ModulZustand): Planung {
 export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
   const { laeufe, speicherePlanung, starteLauf } = useStore();
   const [entwurf, setEntwurf] = useState<Planung>(() => startwerte(m));
-  const [speichert, setSpeichert] = useState<"" | "laeuft" | "ok">("");
+  const [speichert, setSpeichert] = useState<"" | "laeuft" | "ok" | "fehler">("");
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const geaendert = useRef(false);
 
@@ -48,17 +48,16 @@ export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
       clearTimeout(timer.current);
       setSpeichert("laeuft");
       timer.current = setTimeout(async () => {
-        await speicherePlanung(m.id, n);
-        geaendert.current = false;
-        setSpeichert("ok");
+        const ok = await speicherePlanung(m.id, n);
+        geaendert.current = !ok;
+        setSpeichert(ok ? "ok" : "fehler");
       }, 700);
       return n;
     });
   };
   const sofortSpeichern = async () => {
     clearTimeout(timer.current);
-    await speicherePlanung(m.id, entwurf);
-    geaendert.current = false;
+    geaendert.current = !(await speicherePlanung(m.id, entwurf));
   };
 
   const lauf = laeufe.filter((l) => l.modul === m.id).at(-1);
@@ -87,7 +86,7 @@ export function PlanungTab({ m, farbe }: { m: ModulZustand; farbe: string }) {
         </div>
         <span className="flex items-center gap-1.5 text-[0.78rem] text-text-3">
           {speichert === "laeuft" ? <Loader2 size={13} className="animate-spin" /> : speichert === "ok" ? <Check size={13} /> : null}
-          {speichert === "laeuft" ? "Speichert" : speichert === "ok" ? "Gespeichert" : m.planung ? "" : "Noch nicht gespeichert"}
+          {speichert === "laeuft" ? "Speichert" : speichert === "ok" ? "Gespeichert" : speichert === "fehler" ? "Nicht gespeichert" : m.planung ? "" : "Noch nicht gespeichert"}
         </span>
       </div>
 
@@ -273,8 +272,27 @@ function Ablauf({
     );
   };
 
+  const fehler = m.probleme.filter((p) => p.schwere === "fehler");
+  const einstellungen = <a href={hrefFuer({ name: "einstellungen" })} className="underline underline-offset-2">Einstellungen</a>;
+  const hinweis = !claude.verfuegbar ? (
+    <>Claude Code wurde nicht gefunden. Installieren (siehe README), dann unter {einstellungen} „Erneut prüfen“ – oder den Befehl kopieren und im Claude-Projekt senden.</>
+  ) : claude.angemeldet === false ? (
+    <>Claude Code ist nicht angemeldet. Im Terminal einmal <code>claude</code> starten und anmelden, dann unter {einstellungen} „Erneut prüfen“.</>
+  ) : !plan && fehler.length ? (
+    <>
+      Claudes Dateien enthalten {fehler.length} Fehler – „Erneut analysieren“ lässt Claude sie korrigieren.
+      <span className="mt-1 block text-text-3">{fehler.slice(0, 3).map((p) => `${p.datei} ${p.pfad ?? ""}: ${p.meldung}`).join(" | ")}</span>
+    </>
+  ) : null;
+
   return (
     <section className="rounded-xl border border-line bg-panel">
+      {hinweis ? (
+        <div className="flex items-start gap-2 border-b border-line px-5 py-3 text-[0.84rem] text-text-2">
+          <AlertCircle size={15} className="mt-0.5 shrink-0 text-bad" />
+          <div>{hinweis}</div>
+        </div>
+      ) : null}
       <ol className="divide-y divide-line">
         {s.map((x, i) => (
           <li key={x.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">

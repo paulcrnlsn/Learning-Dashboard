@@ -13,7 +13,7 @@ const ANMELDUNG: Record<string, { text: string; abo: boolean }> = {
 };
 
 export function EinstellungenAnsicht() {
-  const { zustand, speichereEinstellungen, neuLaden } = useStore();
+  const { zustand, speichereEinstellungen, neuLaden, toast } = useStore();
   const [e, setE] = useState<Einstellungen>(zustand!.einstellungen);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const [suche, setSuche] = useState(false);
@@ -51,7 +51,7 @@ export function EinstellungenAnsicht() {
             disabled={suche}
             onClick={async () => {
               setSuche(true);
-              await api("/api/claude/suchen", {}).catch(() => undefined);
+              await api("/api/claude/suchen", {}).catch((e) => toast(e.message, "fehler"));
               await neuLaden();
               setSuche(false);
             }}

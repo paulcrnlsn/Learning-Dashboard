@@ -234,7 +234,9 @@ function speichere(l: Lauf, modulOrdner: string) {
   try {
     fs.mkdirSync(path.dirname(zustandsDatei(modulOrdner)), { recursive: true });
     const { ereignisse, ...rest } = l;
-    fs.writeFileSync(zustandsDatei(modulOrdner), JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+    const tmp = zustandsDatei(modulOrdner) + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ ...rest, ereignisse: ereignisse.slice(-30) }, null, 2));
+    fs.renameSync(tmp, zustandsDatei(modulOrdner));
   } catch {
     /* nicht kritisch */
   }
@@ -251,7 +253,8 @@ export function resetZeit(text: string, jetzt = new Date()): number | null {
   if (ampm === "am" && h === 12) h = 0;
   const d = new Date(jetzt);
   d.setHours(h, min, 0, 0);
-  if (d.getTime() <= jetzt.getTime()) d.setDate(d.getDate() + 1);
+  // eben erst verstrichen (Limit kurz vor dem Reset) → heute; sonst ist morgen gemeint
+  if (d.getTime() < jetzt.getTime() - 15 * 60_000) d.setDate(d.getDate() + 1);
   return d.getTime();
 }
 const istLimit = (t: string) => /(session|usage|rate|weekly)\s+limit|limit reached|hit your .*limit/i.test(t);
@@ -267,6 +270,8 @@ function planeFortsetzung(l: Lauf) {
   clearTimeout(timer.get(l.modul));
   if (l.status !== "pausiert" || !l.fortsetzen_um) return;
   const warte = Math.max(3000, l.fortsetzen_um - Date.now());
+  // Höchstens 1 min am Stück warten: Timer laufen im Ruhezustand des Macs nicht weiter
+  if (warte > 60_000) return void timer.set(l.modul, setTimeout(() => planeFortsetzung(l), 60_000));
   timer.set(
     l.modul,
     setTimeout(() => {
@@ -344,7 +349,7 @@ export function laufStarten(opts: {
 }): Lauf {
   if (!info.verfuegbar || !info.pfad) throw Object.assign(new Error("Claude Code ist nicht verfügbar"), { status: 501 });
   const alt = laeufe.get(opts.modulId);
-  if (alt?.status === "laeuft") throw Object.assign(new Error("Für dieses Modul läuft bereits ein Auftrag"), { status: 409 });
+  if (alt?.status === "laeuft" || prozesse.has(opts.modulId)) throw Object.assign(new Error("Für dieses Modul läuft bereits ein Auftrag (oder wird gerade beendet)"), { status: 409 });
   clearTimeout(timer.get(opts.modulId));
   kontexte.set(opts.modulId, { root: opts.root, modulOrdner: opts.modulOrdner, modell: opts.modell });
 
@@ -387,7 +392,7 @@ export function laufStarten(opts: {
 
   const logDir = path.join(opts.modulOrdner, PFADE.laeufe);
   fs.mkdirSync(logDir, { recursive: true });
-  const stempel = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const stempel = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
   const log = fs.createWriteStream(path.join(logDir, `${stempel}_${opts.auftrag}${f ? "_fortsetzung" : ""}.jsonl`));
 
   const kind = spawn(info.pfad, args, {
@@ -468,7 +473,7 @@ export function laufStarten(opts: {
   });
   kind.on("close", (code, signal) => {
     log.end();
-    prozesse.delete(opts.modulId);
+    if (prozesse.get(opts.modulId) === kind) prozesse.delete(opts.modulId);
     lauf.ende = Date.now();
     if (lauf.status === "abgebrochen") {
       ereignis("info", "Abgebrochen.");

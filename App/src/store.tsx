@@ -8,11 +8,15 @@ export async function api<T = any>(pfad: string, body?: unknown, method = body =
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    throw new Error(SERVER_WEG);
   });
   const daten = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(daten.fehler ?? `HTTP ${res.status}`);
   return daten as T;
 }
+
+export const SERVER_WEG = "Dashboard-Server nicht erreichbar – „Lerndashboard starten.command“ erneut starten.";
 
 export const dateiUrl = (modul: string, pfad: string, seite?: number) =>
   `/datei/${encodeURIComponent(modul)}/${pfad.split("/").map(encodeURIComponent).join("/")}${seite ? `#page=${seite}` : ""}`;
@@ -39,7 +43,8 @@ interface StoreWert {
   setzeStatus: (modul: string, key: string, status: AufgabenStatus | null, extra?: { minuten?: number }) => Promise<void>;
   verschiebe: (modul: string, key: string, von: string, nach: string | null) => Promise<void>;
   setzeStufe: (modul: string, id: string, stufe: Stufe) => Promise<void>;
-  speicherePlanung: (modul: string, p: Planung) => Promise<void>;
+  /** false, wenn nicht gespeichert werden konnte */
+  speicherePlanung: (modul: string, p: Planung) => Promise<boolean>;
   speichereEinstellungen: (e: Einstellungen) => Promise<void>;
   speichereLinks: (modul: string, links: KursLink[]) => Promise<void>;
   ankiOeffnen: (modul: string) => Promise<void>;
@@ -133,16 +138,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const toast = useCallback((text: string, ton: "ok" | "fehler" = "ok", aktion?: Toast["aktion"]) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-2), { id, text, ton, aktion }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), aktion ? 6000 : 3000);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), aktion ? 6000 : ton === "fehler" ? 8000 : 3000);
   }, []);
 
   const mitSchreiben = useCallback(
-    async (fn: () => Promise<void>) => {
+    async (fn: () => Promise<void>): Promise<boolean> => {
       ausstehend.current++;
       try {
         await fn();
+        return true;
       } catch (e: any) {
         toast(`Nicht gespeichert: ${e.message}`, "fehler");
+        return false;
       } finally {
         ausstehend.current--;
         if (ausstehend.current === 0) neuLaden();
@@ -194,7 +201,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setzeStufe: (m, id, stufe) => fortschritt(m, [{ op: "thema", id, stufe }]),
       speicherePlanung: async (m, p) => {
         aendereModul(m, (x) => ({ ...x, planung: p }));
-        await mitSchreiben(async () => {
+        return mitSchreiben(async () => {
           await api("/api/planung", { modul: m, planung: p });
         });
       },
@@ -235,7 +242,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       stoppeLauf: async (m) => {
-        await api("/api/claude/stopp", { modul: m }).catch(() => undefined);
+        await api("/api/claude/stopp", { modul: m }).catch((e) => toast(e.message, "fehler"));
       },
       fortsetzeLauf: async (m) => {
         try {
@@ -246,7 +253,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       verwerfeLauf: async (m) => {
-        await api("/api/claude/verwerfen", { modul: m }).catch(() => undefined);
+        await api("/api/claude/verwerfen", { modul: m }).catch((e) => toast(e.message, "fehler"));
       },
       oeffneIn: async (m, pfad, mit) => {
         try {

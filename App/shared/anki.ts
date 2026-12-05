@@ -41,14 +41,14 @@ export function ankiNormalisieren(eingabe: string, modulId: string): AnkiErgebni
     const m = /^#([^:]+):(.*)$/.exec(zeilen[i]);
     if (m) kopf.set(m[1].trim().toLowerCase(), m[2].trim());
   }
-  const sepRoh = kopf.get("separator") ?? "tab";
+  const sepRoh = kopf.get("separator") || "tab"; // ein wörtlicher Tab wird durch trim() leer
   const sep = TRENNER[sepRoh.toLowerCase()] ?? sepRoh;
   const spalte = (k: string) => {
     const n = Number(kopf.get(k));
     return Number.isInteger(n) && n > 0 ? n - 1 : -1;
   };
 
-  let reihen = zeilen.slice(i).filter((z) => z.trim() !== "").map((z) => z.split(sep));
+  let reihen = zerlege(zeilen.slice(i).join("\n"), sep);
   let guidS = spalte("guid column");
   let tagsS = spalte("tags column");
   let deckS = spalte("deck column");
@@ -93,7 +93,8 @@ export function ankiNormalisieren(eingabe: string, modulId: string): AnkiErgebni
     `#tags column:${tagsS + 1}`,
     `#deck column:${deckS + 1}`,
   ];
-  const text = [...kopfAus, ...reihen.map((r) => r.map((f) => f.replace(/[\t\n]/g, " ")).join("\t"))].join("\n") + "\n";
+  const umbruch = kopf.get("html") === "false" ? " " : "<br>";
+  const text = [...kopfAus, ...reihen.map((r) => r.map((f) => f.replace(/\t/g, " ").replace(/\n/g, umbruch)).join("\t"))].join("\n") + "\n";
   return {
     text,
     karten: reihen.length,
@@ -101,6 +102,27 @@ export function ankiNormalisieren(eingabe: string, modulId: string): AnkiErgebni
     doppelt: [...gesehen].filter(([, n]) => n > 1).map(([g]) => g),
     ohnePraefix,
   };
+}
+
+/** Zeilen und Felder trennen wie Anki: Ein Feld, das mit " beginnt, darf Trenner und Zeilenumbrüche enthalten ("" = "). Felder bleiben roh. */
+function zerlege(text: string, sep: string): string[][] {
+  const reihen: string[][] = [];
+  let reihe: string[] = [];
+  let feld = "";
+  let zitat = false;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (zitat) {
+      if (c === '"' && text[k + 1] === '"') (feld += '""'), k++;
+      else (feld += c), (zitat = c !== '"');
+    } else if (c === '"' && feld.trim() === "") (feld += c), (zitat = true);
+    else if (text.startsWith(sep, k)) reihe.push(feld), (feld = ""), (k += sep.length - 1);
+    else if (c === "\n") reihe.push(feld), reihen.push(reihe), (reihe = []), (feld = "");
+    else feld += c;
+  }
+  reihe.push(feld);
+  reihen.push(reihe);
+  return reihen.filter((r) => r.join("").trim() !== "");
 }
 
 function hash(s: string): string {

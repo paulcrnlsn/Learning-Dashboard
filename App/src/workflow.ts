@@ -106,8 +106,8 @@ export interface ZeitleistenDaten {
 
 export function hauptTermin(termine: Termin[]): Termin | undefined {
   const heute = isoHeute();
-  const z = termine.filter((t) => t.datum >= heute);
-  return z.find((t) => t.typ === "klausur" || t.typ === "muendlich") ?? z.sort((a, b) => a.datum.localeCompare(b.datum)).at(-1);
+  const z = termine.filter((t) => t.datum >= heute).sort((a, b) => a.datum.localeCompare(b.datum));
+  return z.find((t) => t.typ === "klausur" || t.typ === "muendlich") ?? z.at(-1);
 }
 
 const gueltig = <T extends Zeitraum>(z: T[]) => z.filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.von) && /^\d{4}-\d{2}-\d{2}$/.test(x.bis) && x.von <= x.bis);
@@ -151,9 +151,11 @@ export function machbarkeit(m: ModulZustand, roh: Planung) {
   const z = zeitleisteAusPlanung(p);
   if (!z) return { bedarf, verfuegbarMin: 0, verfuegbarMax: 0, hatAufwand, wochen: 0 };
   const sperren = p.sperrzeiten;
-  const gesamtTage = tageZwischen(z.start, p.lernende ?? z.ende) + 1;
+  const haupt = hauptTermin(p.termine);
+  const lernEnde = p.lernende ?? (haupt ? addTage(haupt.datum, -1) : z.ende); // Prüfungstag selbst ist kein Lerntag
+  const gesamtTage = tageZwischen(z.start, lernEnde) + 1;
   const intensivTage = p.intensivphasen.reduce((s, ph) => s + tageZwischen(ph.von, ph.bis) + 1 - tageIn(ph.von, ph.bis, sperren), 0);
-  const gesperrt = tageIn(z.start, p.lernende ?? z.ende, sperren);
+  const gesperrt = tageIn(z.start, lernEnde, sperren);
   const regulaerWochen = Math.max(0, (gesamtTage - gesperrt - intensivTage) / 7);
   const proWocheMin = (p.pensum.min_dauer_min / 60) * 1; // mindestens ein Termin
   const termineProWoche = p.pensum.lerntage?.length ? Math.min(p.pensum.lerntage.length, p.pensum.max_termine_pro_woche) : p.pensum.max_termine_pro_woche;

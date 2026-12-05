@@ -47,7 +47,7 @@ export function ToDo() {
       <header className="mb-7">
         <h1 className="text-[1.65rem] font-semibold tracking-tight">ToDo</h1>
         <p className="mt-1 text-text-2">
-          {datumLang(heute)}, KW {kalenderwoche(heute)}. {minutenWoche ? `Diese Woche noch ${dauer(minutenWoche)}.` : "Für diese Woche ist alles erledigt."}
+          {datumLang(heute)}, KW {kalenderwoche(heute)}. {!alle.length ? "Noch kein Lernplan – öffne ein Modul und starte unter Planung die Analyse." : minutenWoche ? `Diese Woche noch ${dauer(minutenWoche)}.` : "Für diese Woche ist alles erledigt."}
         </p>
       </header>
 

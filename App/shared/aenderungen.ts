@@ -122,7 +122,7 @@ export function aenderungenBerechnen(m: ModulZustand, heute: string, jetzt = new
       const jetztT = (m.planung[feld] ?? "").trim();
       if (vorher !== jetztT) texte.push({ feld, vorher, jetzt: jetztT });
     }
-  } else if (m.planung?.aktualisiert && (plan.basis?.planung ?? "") < m.planung.aktualisiert) {
+  } else if (m.planung?.aktualisiert && spaeter(m.planung.aktualisiert, plan.basis?.planung ?? plan.erstellt)) {
     rahmenGeaendert = true;
     rahmenDetails = ["Rahmen nach dem Plan gespeichert – frühere Werte unbekannt, bitte mit dem Plan abgleichen"];
   }
@@ -191,4 +191,10 @@ export function aenderungenBerechnen(m: ModulZustand, heute: string, jetzt = new
     anlass,
     zusammenfassung: z,
   };
+}
+
+/** a liegt nach b – als Zeitpunkt, nicht als Text ("2026-10-20" vs. "2026-10-20T19:58+02:00"); ohne b: ja */
+function spaeter(a: string, b: string | undefined): boolean {
+  const x = Date.parse(a), y = Date.parse(b ?? "");
+  return Number.isNaN(y) || (!Number.isNaN(x) && x > y + 60_000);
 }

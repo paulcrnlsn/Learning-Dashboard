@@ -546,8 +546,9 @@ Alle Lernmaterialien entstehen in diesem Lauf in voller Qualität – jedes gena
   #deck column:5
   ```
   Spalten `GUID | Vorderseite | Rückseite | Tags | Stapel`; MathJax `\( … \)`.
-  - **GUID = `<Modulordner>-ANKI-Txx-nnn`** (z. B. `TI-ANKI-T03-007`; Leer- und Sonderzeichen im
-    Ordnernamen → `_`). Anki erkennt Notizen sammlungsweit an der GUID: Ohne Modul-Präfix überschreibt
+  - **GUID = `<Modulordner>-ANKI-Txx-nnn`** (z. B. `TI-ANKI-T03-007`; Präfix: Buchstaben und Ziffern
+    des Ordnernamens bleiben, jede Folge anderer Zeichen wird zu einem `_`, `_` am Anfang/Ende entfällt –
+    `Mathe (A)` → `Mathe_A`). Zeilenumbrüche in Feldern nur als `<br>`. Anki erkennt Notizen sammlungsweit an der GUID: Ohne Modul-Präfix überschreibt
     der Import eines Moduls die Karten eines anderen. Eine einmal vergebene GUID nie ändern – sonst
     entstehen beim erneuten Import Duplikate.
   - **Tags:** Modul-Präfix, Themen-ID, Block (z. B. `TI T03 BlockA`). **Stapel:** `Studium::<Modulordner>`.

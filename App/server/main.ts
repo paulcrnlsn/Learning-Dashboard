@@ -207,7 +207,7 @@ async function starten() {
       if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
         const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
         const o = modulOrdner(teile.shift());
-        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")));
+        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")), "no-cache", true);
       }
 
       if (p === "/api/kalender.ics" && req.method === "GET") {
@@ -306,6 +306,8 @@ async function starten() {
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
+          // Claude Code erst nach dem Dashboard installiert? Dann jetzt noch einmal suchen statt abzulehnen
+          if (!claudeInfo().verfuegbar) await claudeSuchen(zustand.einstellungen.claude.pfad || undefined);
           const mz = zustand.module.find((x) => x.ordner === o);
           let auftrag: Auftrag = body.auftrag === "planen" || body.auftrag === "aktualisieren" ? body.auftrag : "vorbereiten";
           if (auftrag === "aktualisieren" && (!mz || !aktiverPlan(mz))) auftrag = "planen"; // ohne Plan gibt es nichts zu aktualisieren
@@ -477,7 +479,8 @@ const MIME: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-async function dateiSenden(req: http.IncomingMessage, res: http.ServerResponse, abs: string, cache = "no-cache") {
+/** @param material Datei aus dem Kursmaterial: HTML/SVG darin dürfen kein Skript im Ursprung des Dashboards ausführen (sonst Zugriff auf die API) */
+async function dateiSenden(req: http.IncomingMessage, res: http.ServerResponse, abs: string, cache = "no-cache", material = false) {
   let st: fs.Stats;
   try {
     st = await fsp.stat(abs);
@@ -493,6 +496,7 @@ async function dateiSenden(req: http.IncomingMessage, res: http.ServerResponse, 
     "Last-Modified": st.mtime.toUTCString(),
     "X-Mtime": String(st.mtimeMs),
     "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`,
+    ...(material && /html|svg|xml/.test(typ) ? { "Content-Security-Policy": "sandbox" } : {}),
   };
   const range = req.headers.range;
   if (range) {
