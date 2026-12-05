@@ -10,16 +10,6 @@ export function letzteStufe(m: ModulZustand, themaId: string): Stufe | undefined
   return m.fortschritt.themen[themaId]?.at(-1)?.stufe;
 }
 
-/** Neuester Zeitpunkt einer Selbsteinschätzung (als Basis-Stempel für den Plan) */
-export function einschaetzungStand(m: ModulZustand): string | undefined {
-  let max: string | undefined;
-  for (const v of Object.values(m.fortschritt.themen)) {
-    const a = v.at(-1)?.am;
-    if (a && (!max || a > max)) max = a;
-  }
-  return max;
-}
-
 
 export interface Schritt {
   id: "material" | "analyse" | "rahmen" | "plan";

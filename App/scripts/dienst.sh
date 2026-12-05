@@ -5,7 +5,7 @@
 #   dienst.sh stop    – beendet den Dienst und meldet ihn ab.
 #   dienst.sh status
 set -u
-PORT=4747
+PORT="${LERNDASHBOARD_PORT:-4747}"
 LABEL="de.lerndashboard"
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -14,8 +14,13 @@ DOMAIN="gui/$(id -u)"
 URL="http://localhost:$PORT"
 
 finde_node() {
+  [ -n "${LERNDASHBOARD_NODE:-}" ] && [ -x "$LERNDASHBOARD_NODE" ] && { echo "$LERNDASHBOARD_NODE"; return; }
   if command -v node >/dev/null 2>&1; then command -v node; return; fi
-  for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do [ -x "$p" ] && { echo "$p"; return; }; done
+  # Versionsmanager: Doppelklick auf .command lädt deren Shell-Aktivierung nicht
+  for m in mise "$HOME/.local/bin/mise" /opt/homebrew/bin/mise; do
+    p="$("$m" which node 2>/dev/null)" && [ -x "$p" ] && { echo "$p"; return; }
+  done
+  for p in "${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims/node" "$HOME/.asdf/shims/node" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do [ -x "$p" ] && { echo "$p"; return; }; done
   if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; command -v node && return; fi
   return 1
 }
@@ -57,6 +62,8 @@ start() {
     <string>$(xml "$NODE")</string>
     <string>$(xml "$APP_DIR/dist/lerndashboard.mjs")</string>
     <string>serve</string>
+    <string>--port</string>
+    <string>$PORT</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$APP_DIR")</string>
   <key>EnvironmentVariables</key>

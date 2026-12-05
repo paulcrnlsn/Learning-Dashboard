@@ -1,12 +1,13 @@
 {
   "name": "lerndashboard",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.9.2",
   "type": "module",
+  "engines": { "node": ">=20" },
   "description": "Lokales Lern-Dashboard, synchronisiert mit dem Ordner Module/",
   "scripts": {
     "dev": "concurrently -k -n server,client \"pnpm dev:server\" \"vite\"",
-    "dev:server": "tsx watch server/main.ts serve --port 4747",
+    "dev:server": "tsx watch server/main.ts serve",
     "build": "tsc --noEmit && vite build && node scripts/build-server.mjs",
     "start": "node dist/lerndashboard.mjs serve",
     "validate": "node dist/lerndashboard.mjs validate"

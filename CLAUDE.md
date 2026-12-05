@@ -1,6 +1,6 @@
 # Lerndashboard
 
-Dieser Ordner ist Pauls Lernsystem. Für alle Aufträge zu Modulen unter `Module/` (Vorbereiten, Planen,
+Dieser Ordner ist ein Lernsystem. Für alle Aufträge zu Modulen unter `Module/` (Vorbereiten, Planen,
 Aktualisieren, Vorrechnen, Wochenreview) gilt **`Prompts/Lernprogramm-Prompt.md`** – vollständig lesen, bevor du
 etwas schreibst.
 

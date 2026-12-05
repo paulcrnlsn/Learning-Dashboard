@@ -1,0 +1,5 @@
+# Optional: `mise install` richtet Node (zum Starten) und pnpm (nur zum Weiterentwickeln) ein.
+# Ohne mise reicht ein beliebiges Node.js ≥ 20 – siehe README.
+[tools]
+node = "lts"
+pnpm = "latest"

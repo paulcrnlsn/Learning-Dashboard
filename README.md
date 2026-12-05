@@ -3,6 +3,49 @@
 Lokales Lern-Dashboard, live synchron mit diesem Ordner. Claude analysiert dein Material und erstellt
 den Lernplan, du setzt im Dashboard Einschätzung und Rahmen, hakst ab und verschiebst.
 
+## Schnellstart (macOS)
+
+1. **Node.js ≥ 20** installieren – ein Weg genügt:
+   - mit [mise](https://mise.jdx.dev): im Projektordner `mise install` (liest `mise.toml`)
+   - mit Homebrew: `brew install node`
+   - oder den Installer von [nodejs.org](https://nodejs.org)
+2. **Claude Code** installieren und einmal anmelden (Claude-Abo oder API-Schlüssel):
+   ```
+   curl -fsSL https://claude.ai/install.sh | bash
+   claude        # einmal starten, anmelden, wieder beenden
+   ```
+   (Alternativ `brew install --cask claude-code` oder `npm install -g @anthropic-ai/claude-code`.)
+3. **Klonen und starten:**
+   ```
+   git clone https://github.com/paulcrnlsn/Learning-Dashboard.git
+   cd Learning-Dashboard
+   open "Lerndashboard starten.command"
+   ```
+   Das Dashboard öffnet sich unter <http://localhost:4747> und läuft im Hintergrund weiter (auch nach
+   einem Neustart), bis du `Lerndashboard stoppen.command` ausführst. Meldet macOS „kann nicht geöffnet
+   werden“: Rechtsklick → Öffnen, oder im Terminal `bash App/scripts/dienst.sh start`.
+4. **Loslegen:** Ordner mit Kursmaterial auf das Plus in der Seitenleiste ziehen → Tab Planung →
+   „Analyse starten“.
+
+Ohne Hintergrunddienst (läuft nur, solange das Terminal offen ist):
+`node App/dist/lerndashboard.mjs serve --open`
+
+Optional für schnellere PDF-Extraktion und OCR: `brew install poppler ocrmypdf tesseract-lang`.
+Ein Build ist nicht nötig – Server und Frontend liegen fertig in `App/dist/`. Deine Daten (`Module/`,
+`einstellungen.json`) sind per `.gitignore` vom Repo ausgeschlossen.
+
+### Anpassen
+
+| Variable | Wirkung | Standard |
+|---|---|---|
+| `LERNDASHBOARD_PORT` | Port des Dashboards (Dienst, Server, Dev-Proxy) | `4747` |
+| `LERNDASHBOARD_ROOT` | Wurzelordner mit `Module/` | Ordner über `App/` |
+| `LERNDASHBOARD_CLAUDE` | Pfad zu `claude`, falls nicht automatisch gefunden | automatisch |
+| `LERNDASHBOARD_NODE` | Pfad zu `node` für den Hintergrunddienst | automatisch |
+
+Beispiel: `LERNDASHBOARD_PORT=4800 bash App/scripts/dienst.sh start`. Claude-Pfad und Modell lassen
+sich auch unter **Einstellungen** im Dashboard festlegen.
+
 ## Ablauf
 
 1. **Ordner hineinziehen** – auf das Plus in der Seitenleiste oder die Startseite. Der Inhalt wird
@@ -72,10 +115,9 @@ und andere Markdown-Dateien druckst du über das Drucker-Symbol in der Vorschau.
   Einstellungen → Dashboard-Dienst → Beenden.
 - Status im Terminal: `bash App/scripts/dienst.sh status`. Protokoll: `~/Library/Logs/Lerndashboard.log`.
 
-Voraussetzung: Node.js ≥ 20. Der Server hat keine Abhängigkeiten, das Frontend ist vorgebaut. Er lauscht
-nur auf `127.0.0.1`. Hinweis: Liegt der Ordner später unter Schreibtisch, Dokumente oder iCloud, kann
-macOS dem Hintergrunddienst den Zugriff verweigern; der aktuelle Ort `~/Claude/Lerndashboard` ist davon
-nicht betroffen.
+Der Server hat keine Abhängigkeiten und lauscht nur auf `127.0.0.1`. Hinweis: Liegt der Ordner unter
+Schreibtisch, Dokumente oder iCloud Drive, kann macOS dem Hintergrunddienst den Zugriff verweigern – am
+besten direkt im Benutzerordner ablegen (z. B. `~/Learning-Dashboard`).
 
 ## Module
 
@@ -90,15 +132,15 @@ lokal auf (`claude -p "Vorbereiten Module/<X>"`, `"Planen Module/<X>"` bzw. `"Ak
 Tab Planung, abbrechen ist jederzeit möglich, Protokolle liegen in `Lernprogramm/00_Status/laeufe/`.
 
 - Claude Code muss installiert und angemeldet sein (`claude` einmal im Terminal starten). Das
-  Dashboard sucht es unter den üblichen Pfaden; Status, Anmeldeart und Modellwahl unter **Einstellungen**.
+  Dashboard findet es selbst – auch über Homebrew, npm, mise, asdf, volta oder die Login-Shell; Status,
+  Anmeldeart und Modellwahl unter **Einstellungen**.
 - Abrechnung: Ist Claude Code mit deinem Claude-Abo angemeldet (Pro/Max), zählen Läufe zu den
   Nutzungslimits des Abos – es entstehen keine API-Kosten. Nur bei Anmeldung mit API-Schlüssel wird nach
   Verbrauch abgerechnet; die Einstellungen zeigen, welche Anmeldung aktiv ist.
-- Der Lauf darf ohne Rückfrage Dateien im Ordner `Lerndashboard` bearbeiten und eine feste Liste von
+- Der Lauf darf ohne Rückfrage Dateien im Projektordner bearbeiten und eine feste Liste von
   Befehlen ausführen (u. a. `pdftotext`, `ocrmypdf`, `pdflatex`, `python3`, der Validator). Alles
   andere lehnt Claude Code ab. Liste: `App/server/claude.ts`.
-- Für schnellere PDF-Extraktion und OCR gescannter Dateien: `brew install poppler ocrmypdf tesseract-lang`.
-  Ohne sie liest Claude PDFs mit seinem eigenen Lesewerkzeug. LaTeX wird nicht benötigt.
+- Ohne `poppler`/`ocrmypdf` liest Claude PDFs mit seinem eigenen Lesewerkzeug. LaTeX wird nicht benötigt.
 - **Unterbrechungen:** Erreicht ein Lauf dein Nutzungslimit, wird er pausiert und zur angegebenen
   Reset-Zeit automatisch in derselben Claude-Code-Session fortgesetzt (`--resume`), ohne von vorn zu
   beginnen – bis zu 6 Versuche. Das klappt auch, wenn das Dashboard zwischendurch neu startet.
@@ -110,18 +152,17 @@ Tab Planung, abbrechen ist jederzeit möglich, Protokolle liegen in `Lernprogram
 ## Ordnerstruktur
 
 ```
-Lerndashboard/
+Learning-Dashboard/
 ├── Lerndashboard starten.command / Lerndashboard stoppen.command
 ├── CLAUDE.md                        ← verweist Claude auf den Prompt
-├── einstellungen.json               ← Dashboard: Claude-Einstellungen
+├── mise.toml                        ← optional: Node/pnpm über mise
+├── einstellungen.json               ← Dashboard: Claude-Einstellungen (lokal, nicht im Repo)
 ├── Prompts/Lernprogramm-Prompt.md   ← Arbeitsanweisung für Claude (v6)
 ├── Module/<Fach>/
 │   ├── Material/                    ← dein Material
 │   └── Lernprogramm/                ← von Claude erzeugt (plus planung.json und fortschritt.json vom Dashboard)
 └── App/                             ← Dashboard
 ```
-
-`Module/Beispiel-Modul` ist eine Demo und kann gelöscht werden.
 
 ## Datenkontrakt
 
@@ -149,12 +190,16 @@ Prüfen: `node App/dist/lerndashboard.mjs validate [Module/<X>]`.
 
 ## Weiterentwickeln
 
+Braucht pnpm (`mise install` oder `npm install -g pnpm`).
+
 ```
 cd App
 pnpm install
-pnpm dev     # Server (Port 4747) + Vite (Port 5173) mit Hot Reload
+pnpm dev     # Server (Port 4747 bzw. LERNDASHBOARD_PORT) + Vite (Port 5173) mit Hot Reload
 pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndashboard.mjs
 ```
+
+`App/dist/` ist eingecheckt, damit Nutzer nichts bauen müssen – nach Änderungen neu bauen und mit committen.
 
 ## Bekannte Grenzen
 

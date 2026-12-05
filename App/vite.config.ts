@@ -33,14 +33,16 @@ function require_resolve(id: string) {
   return path.join(process.cwd(), "node_modules", id);
 }
 
+const API = `http://127.0.0.1:${process.env.LERNDASHBOARD_PORT ?? process.env.PORT ?? 4747}`;
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), pdfjsDaten()],
   build: { outDir: "dist/client", emptyOutDir: true, chunkSizeWarningLimit: 1500 },
   server: {
     port: 5173,
     proxy: {
-      "/api": { target: "http://127.0.0.1:4747", changeOrigin: false },
-      "/datei": { target: "http://127.0.0.1:4747", changeOrigin: false },
+      "/api": { target: API, changeOrigin: false },
+      "/datei": { target: API, changeOrigin: false },
     },
   },
 });

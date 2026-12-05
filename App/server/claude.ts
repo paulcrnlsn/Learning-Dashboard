@@ -194,7 +194,7 @@ Shell-Regeln für diesen Lauf (sonst blockiert die Rechteprüfung den Befehl):
 - Zwischendateien und Hilfsskripte nur unter Module/<Modul>/Lernprogramm/.tmp/ – nie unter /tmp.
 - Keine Einzeiler mit Variablen, $(…), Schleifen oder verschachtelten Anführungszeichen. Mehrschrittige
   Logik als Skriptdatei schreiben (Write) und mit „python3 <pfad>“ ausführen.
-- Arbeitsverzeichnis ist der Ordner Lerndashboard; Pfade relativ dazu angeben.
+- Arbeitsverzeichnis ist der Wurzelordner (enthält CLAUDE.md und Module/); Pfade relativ dazu angeben.
 
 Unterbrechungen: Der Lauf kann durch ein Nutzungslimit abbrechen und wird später fortgesetzt.
 - Teilaufgaben (Subagenten) im Vordergrund starten – mehrere parallel in einer Nachricht, nicht im
@@ -219,7 +219,7 @@ const MAX_VERSUCHE = 6;
 export const ANWEISUNG_MAX = 4000;
 const anweisungsBlock = (anweisung?: string) =>
   anweisung
-    ? `\n\nZusatzanweisung von Paul für genau diesen Lauf (Prompt-Abschnitt 1.1 „Zusatzanweisung“ beachten):\n<<<\n${anweisung}\n>>>`
+    ? `\n\nZusatzanweisung des Nutzers für genau diesen Lauf (Prompt-Abschnitt 1.1 „Zusatzanweisung“ beachten):\n<<<\n${anweisung}\n>>>`
     : "";
 
 const FORTSETZEN_PROMPT = (befehl: string, anweisung?: string) => `Fortsetzung: Der Auftrag „${befehl}“ wurde unterbrochen (Nutzungslimit oder Fehler).

@@ -1,4 +1,4 @@
-import type { AufgabenArt, AufgabenStatus, PlanArt, Stufe, TerminTyp } from "../shared/types";
+import type { AufgabenArt, AufgabenStatus, Stufe, TerminTyp } from "../shared/types";
 import { parseIso, tageZwischen } from "../shared/logik";
 
 const WT_KURZ = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
@@ -64,12 +64,6 @@ export const ART_LABEL: Record<AufgabenArt, string> = {
   video: "Video",
   lesen: "Lesen",
   sonstiges: "Sonstiges",
-};
-
-export const PLAN_ART_LABEL: Record<PlanArt, string> = {
-  schnellplan: "Schnellplan",
-  klausur: "Klausurplan",
-  langzeit: "Langzeitplan",
 };
 
 export const TERMIN_LABEL: Record<TerminTyp, string> = {

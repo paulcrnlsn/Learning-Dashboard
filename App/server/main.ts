@@ -98,7 +98,7 @@ async function validieren(ziele: string[]) {
 /* ---------------- Server ---------------- */
 
 async function starten() {
-  const port = Number(argWert(args, "--port") ?? process.env.PORT ?? 4747);
+  const port = Number(argWert(args, "--port") ?? process.env.LERNDASHBOARD_PORT ?? process.env.PORT ?? 4747);
   const host = "127.0.0.1";
   const clientDir = path.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;

@@ -1194,7 +1194,7 @@ Shell-Regeln f\xFCr diesen Lauf (sonst blockiert die Rechtepr\xFCfung den Befehl
 - Zwischendateien und Hilfsskripte nur unter Module/<Modul>/Lernprogramm/.tmp/ \u2013 nie unter /tmp.
 - Keine Einzeiler mit Variablen, $(\u2026), Schleifen oder verschachtelten Anf\xFChrungszeichen. Mehrschrittige
   Logik als Skriptdatei schreiben (Write) und mit \u201Epython3 <pfad>\u201C ausf\xFChren.
-- Arbeitsverzeichnis ist der Ordner Lerndashboard; Pfade relativ dazu angeben.
+- Arbeitsverzeichnis ist der Wurzelordner (enth\xE4lt CLAUDE.md und Module/); Pfade relativ dazu angeben.
 
 Unterbrechungen: Der Lauf kann durch ein Nutzungslimit abbrechen und wird sp\xE4ter fortgesetzt.
 - Teilaufgaben (Subagenten) im Vordergrund starten \u2013 mehrere parallel in einer Nachricht, nicht im
@@ -1216,7 +1216,7 @@ var MAX_VERSUCHE = 6;
 var ANWEISUNG_MAX = 4e3;
 var anweisungsBlock = (anweisung) => anweisung ? `
 
-Zusatzanweisung von Paul f\xFCr genau diesen Lauf (Prompt-Abschnitt 1.1 \u201EZusatzanweisung\u201C beachten):
+Zusatzanweisung des Nutzers f\xFCr genau diesen Lauf (Prompt-Abschnitt 1.1 \u201EZusatzanweisung\u201C beachten):
 <<<
 ${anweisung}
 >>>` : "";
@@ -1746,7 +1746,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
 }
 
 // shared/version.ts
-var VERSION = "2.9.1";
+var VERSION = "2.9.2";
 
 // server/main.ts
 var hier = path5.dirname(fileURLToPath(import.meta.url));
@@ -1822,7 +1822,7 @@ ${fehler} Fehler.` : "\nAlles g\xFCltig.");
   process.exit(fehler ? 1 : 0);
 }
 async function starten() {
-  const port = Number(argWert(args, "--port") ?? process.env.PORT ?? 4747);
+  const port = Number(argWert(args, "--port") ?? process.env.LERNDASHBOARD_PORT ?? process.env.PORT ?? 4747);
   const host = "127.0.0.1";
   const clientDir = path5.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;
