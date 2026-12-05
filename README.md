@@ -208,3 +208,7 @@ pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndash
   geladen. Schlägt er bei einer Datei fehl, übernimmt automatisch der eingebaute Browser-Betrachter.
   „Vorschau" (macOS-App) öffnet die Datei immer auf Seite 1.
 - Stoppst du das Dashboard während eines Claude-Laufs, bricht der Lauf ab.
+
+## Lizenz
+
+MIT – siehe [LICENSE](LICENSE).

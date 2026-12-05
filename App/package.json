@@ -1,6 +1,7 @@
 {
   "name": "lerndashboard",
   "private": true,
+  "license": "MIT",
   "version": "2.9.2",
   "type": "module",
   "engines": { "node": ">=20" },
