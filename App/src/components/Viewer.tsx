@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { AppWindow, Sigma, Download, ExternalLink, FolderSearch, Layers, Maximize2, Minimize2, Printer, X } from "lucide-react";
 import { dateiUrl, hrefFuer, useStore, type ViewerEintrag } from "../store";
 import { Markdown } from "./Markdown";
+import { Chat } from "./Chat";
 
 const endung = (p: string) => p.slice(p.lastIndexOf(".") + 1).toLowerCase();
 const TEXT = ["md", "txt", "tex", "csv", "json", "py", "m", "log"];
@@ -84,12 +85,23 @@ function useViewerBreite() {
 export function Viewer() {
   const { viewer, viewerIndex, setViewerIndex, schliesseViewer, zustand, oeffneIn, ankiOeffnen, zeigeDazu } = useStore();
   const { breite, ziehen, griff, voll, umschalten } = useViewerBreite();
+  // Chat-Tab: gemerkt pro geöffneter Datei, damit eine neu geöffnete Vorschau wieder mit der Datei beginnt
+  const [chatFuer, setChatFuer] = useState<string | null>(null);
   const aktuellerEintrag = viewer?.[Math.min(viewerIndex, (viewer?.length ?? 1) - 1)];
   const fb = aktuellerEintrag ? zustand?.module.find((x) => x.id === aktuellerEintrag.modul)?.formelblatt : null;
   const zeigeFormelblatt = fb && aktuellerEintrag ? () => zeigeDazu({ modul: aktuellerEintrag.modul, pfad: fb.pfad, label: "Formelblatt" }) : null;
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       if (e.key === "Escape") return schliesseViewer();
+      // Option+1…9 wechselt den Tab; der Tab nach den Dateien ist der Chat. e.code, weil Option+1 auf dem Mac „¡“ tippt;
+      // Cmd+Zahl ist in Safari schon belegt
+      const nr = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? Number(e.code[5]) - 1 : NaN;
+      if (viewer?.length && nr >= 0 && nr <= viewer.length) {
+        e.preventDefault();
+        setChatFuer(nr === viewer.length ? `${viewer[0].modul}|${viewer[0].pfad}` : null);
+        if (nr < viewer.length) setViewerIndex(nr);
+        return;
+      }
       // „F“ öffnet das Formelblatt als weiteren Tab (nicht beim Tippen)
       const t = e.target as HTMLElement | null;
       if ((e.key === "f" || e.key === "F") && !e.metaKey && !e.ctrlKey && !e.altKey && !(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) && zeigeFormelblatt) {
@@ -99,9 +111,11 @@ export function Viewer() {
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [schliesseViewer, zeigeFormelblatt]);
+  }, [schliesseViewer, zeigeFormelblatt, viewer, setViewerIndex]);
   if (!viewer?.length) return null;
   const e = viewer[Math.min(viewerIndex, viewer.length - 1)];
+  const chatKey = `${viewer[0].modul}|${viewer[0].pfad}`;
+  const chat = chatFuer === chatKey;
   const name = e.pfad.split("/").pop() ?? e.pfad;
   const mac = zustand?.plattform === "darwin";
   const ext = endung(e.pfad);
@@ -125,27 +139,34 @@ export function Viewer() {
           <span className={`absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${ziehen ? "bg-accent" : "bg-line-2 group-hover:bg-text-3"}`} />
         </div>
         <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
-          {viewer.length > 1 ? (
+          {
             <div className="flex rounded-lg border border-line-2 bg-panel-2 p-0.5" role="tablist">
               {viewer.map((v, i) => (
                 <button
                   key={i}
                   role="tab"
-                  aria-selected={i === viewerIndex}
-                  onClick={() => setViewerIndex(i)}
-                  className={`rounded-md px-3 py-1 text-sm ${i === viewerIndex ? "bg-hover font-medium text-text" : "text-text-2 hover:text-text"}`}
+                  aria-selected={!chat && i === viewerIndex}
+                  onClick={() => {
+                    setChatFuer(null);
+                    setViewerIndex(i);
+                  }}
+                  title={i < 9 ? `⌥${i + 1}` : undefined}
+                  className={`rounded-md px-3 py-1 text-sm ${!chat && i === viewerIndex ? "bg-hover font-medium text-text" : "text-text-2 hover:text-text"}`}
                 >
                   {v.label ?? v.pfad.split("/").pop()}
                 </button>
               ))}
+              <button role="tab" aria-selected={chat} title={`Chat (⌥${viewer.length + 1})`} onClick={() => setChatFuer(chatKey)} className={`rounded-md px-3 py-1 text-sm ${chat ? "bg-hover font-medium text-text" : "text-text-2 hover:text-text"}`}>
+                Chat
+              </button>
             </div>
-          ) : null}
+          }
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium">
-              {name}
-              {e.seite ? <span className="ml-2 font-normal text-text-3">Seite {e.seite}</span> : null}
+              {chat ? "Chat" : name}
+              {!chat && e.seite ? <span className="ml-2 font-normal text-text-3">Seite {e.seite}</span> : null}
             </div>
-            <div className="truncate text-xs text-text-3">{e.pfad}</div>
+            <div className="truncate text-xs text-text-3">{chat ? `Kontext: ${viewer.map((v) => v.pfad.split("/").pop()).join(", ")}` : e.pfad}</div>
           </div>
           <div className="flex items-center gap-0.5">
             {zeigeFormelblatt && e.pfad !== fb!.pfad ? (
@@ -193,13 +214,18 @@ export function Viewer() {
         {/* Alle Einträge (z. B. Aufgabe und Lösung) bleiben geladen; nur der aktive ist sichtbar */}
         <div className={`relative min-h-0 flex-1 ${ziehen ? "pointer-events-none" : ""}`}>
           {viewer.map((v, i) => {
-            const sichtbar = v === e;
+            const sichtbar = v === e && !chat;
             return (
               <div key={`${i}:${v.modul}/${v.pfad}`} className={`absolute inset-0 overflow-auto ${sichtbar ? "" : "invisible pointer-events-none"}`} aria-hidden={!sichtbar}>
                 <Inhalt e={v} aktiv={sichtbar} />
               </div>
             );
           })}
+          {chat ? (
+            <div className="absolute inset-0 bg-panel">
+              <Chat key={chatKey} dateien={viewer} />
+            </div>
+          ) : null}
         </div>
       </section>
     </div>

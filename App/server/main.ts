@@ -10,6 +10,7 @@ import { dateibaum, scanAlles, scanModul, leseEinstellungen } from "./scan";
 import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
 import { ankiNormalisieren, ankiStapel } from "../shared/anki";
 import os from "node:os";
+import { chatRunde } from "./chat";
 import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder, setNachErfolg, ANWEISUNG_MAX } from "./claude";
 import { aenderungenErmitteln, aenderungenSchreiben, planBasisSchreiben, startBasisSichern } from "./basis";
 import { aktiverPlan } from "../shared/aenderungen";
@@ -303,6 +304,22 @@ async function starten() {
           zustand = await scan();
           meldeZustand();
           return senden(res, 200, { ok: true, id: name });
+        }
+        if (p === "/api/chat") {
+          const o = modulOrdner(body.modul);
+          const dateien = (Array.isArray(body.dateien) ? body.dateien : []).slice(0, 8).map((d: any) => {
+            const abs = sichererPfad(o, d?.pfad);
+            if (!fs.existsSync(abs)) throw httpFehler(404, `Datei nicht gefunden: ${d.pfad}`);
+            return { pfad: path.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : undefined };
+          });
+          const frage = String(body.frage ?? "").trim();
+          if (!frage || frage.length > 20000) throw httpFehler(400, "Frage fehlt oder ist zu lang");
+          const thread = body.thread == null ? undefined : String(body.thread);
+          if (thread !== undefined && !/^(claude:)?[0-9a-f-]{36}$/i.test(thread)) throw httpFehler(400, "ungültige Unterhaltung");
+          if (!thread && !dateien.length) throw httpFehler(400, "Dateien fehlen");
+          const ab = new AbortController();
+          res.on("close", () => ab.abort()); // Tab geschlossen → Codex beenden
+          return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, modell: zustand.einstellungen.claude.modell || undefined, signal: ab.signal }));
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);

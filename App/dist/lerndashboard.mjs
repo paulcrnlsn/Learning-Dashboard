@@ -2,10 +2,10 @@
 
 // server/main.ts
 import fs5 from "node:fs";
-import fsp5 from "node:fs/promises";
+import fsp6 from "node:fs/promises";
 import http from "node:http";
-import path5 from "node:path";
-import { execFile as execFile2 } from "node:child_process";
+import path6 from "node:path";
+import { execFile as execFile3 } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 // shared/logik.ts
@@ -1063,7 +1063,13 @@ async function dateiHochladen(modulOrdner, rel, req) {
 }
 
 // server/main.ts
+import os3 from "node:os";
+
+// server/chat.ts
+import fsp4 from "node:fs/promises";
 import os2 from "node:os";
+import path4 from "node:path";
+import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 
 // server/claude.ts
 import fs4 from "node:fs";
@@ -1375,7 +1381,7 @@ function laufStarten(opts) {
     ...ERLAUBT
   ];
   if (opts.modell) args2.push("--model", opts.modell);
-  const lauf = {
+  const lauf2 = {
     id: `${Date.now()}`,
     modul: opts.modulId,
     auftrag: opts.auftrag,
@@ -1390,8 +1396,8 @@ function laufStarten(opts) {
     ],
     todos: f ? alt?.todos : void 0
   };
-  laeufe.set(opts.modulId, lauf);
-  speichere(lauf, opts.modulOrdner);
+  laeufe.set(opts.modulId, lauf2);
+  speichere(lauf2, opts.modulOrdner);
   const logDir = path3.join(opts.modulOrdner, PFADE.laeufe);
   fs4.mkdirSync(logDir, { recursive: true });
   const stempel = (/* @__PURE__ */ new Date()).toISOString().replace(/[:T]/g, "-").slice(0, 19);
@@ -1403,8 +1409,8 @@ function laufStarten(opts) {
   });
   prozesse.set(opts.modulId, kind);
   const ereignis = (art, text) => {
-    lauf.ereignisse.push({ zeit: Date.now(), art, text });
-    if (lauf.ereignisse.length > 400) lauf.ereignisse.splice(1, lauf.ereignisse.length - 400);
+    lauf2.ereignisse.push({ zeit: Date.now(), art, text });
+    if (lauf2.ereignisse.length > 400) lauf2.ereignisse.splice(1, lauf2.ereignisse.length - 400);
     melde();
   };
   let limitText = null;
@@ -1423,9 +1429,9 @@ function laufStarten(opts) {
       } catch {
         continue;
       }
-      if (typeof m.session_id === "string" && m.session_id !== lauf.session_id) {
-        lauf.session_id = m.session_id;
-        speichere(lauf, opts.modulOrdner);
+      if (typeof m.session_id === "string" && m.session_id !== lauf2.session_id) {
+        lauf2.session_id = m.session_id;
+        speichere(lauf2, opts.modulOrdner);
       }
       if (m.type === "system" && m.subtype === "init") {
         ereignis("info", `Modell: ${m.model ?? "?"}`);
@@ -1438,21 +1444,21 @@ function laufStarten(opts) {
           }
           if (c.type === "tool_use") {
             if (Array.isArray(c.input?.todos)) {
-              lauf.todos = c.input.todos.map((t) => ({ text: kurz(t.content ?? t.activeForm ?? t.subject, 120), status: String(t.status ?? "pending") }));
+              lauf2.todos = c.input.todos.map((t) => ({ text: kurz(t.content ?? t.activeForm ?? t.subject, 120), status: String(t.status ?? "pending") }));
               melde();
             } else if (c.name === "TaskCreate" && c.input?.subject) {
-              lauf.todos = [...lauf.todos ?? [], { text: kurz(c.input.subject, 120), status: "pending" }];
+              lauf2.todos = [...lauf2.todos ?? [], { text: kurz(c.input.subject, 120), status: "pending" }];
               melde();
             } else ereignis("werkzeug", werkzeugText(c.name, c.input, opts.root));
           }
         }
       } else if (m.type === "result") {
         const text = typeof m.result === "string" ? m.result : "";
-        lauf.kosten_usd = typeof m.total_cost_usd === "number" ? m.total_cost_usd : lauf.kosten_usd;
+        lauf2.kosten_usd = typeof m.total_cost_usd === "number" ? m.total_cost_usd : lauf2.kosten_usd;
         if (m.is_error && istLimit(text)) {
           limitText = text;
           setTimeout(() => kind.kill("SIGTERM"), 3e3).unref();
-        } else if (text) lauf.ergebnis = text;
+        } else if (text) lauf2.ergebnis = text;
         if (m.subtype && m.subtype !== "success") ereignis("fehler", `Lauf endete mit \u201E${m.subtype}\u201C`);
       }
     }
@@ -1464,34 +1470,34 @@ function laufStarten(opts) {
     if (istLimit(stderr)) limitText = limitText ?? kurz(stderr, 300);
   });
   kind.on("error", (e) => {
-    lauf.status = "fehler";
-    lauf.ende = Date.now();
+    lauf2.status = "fehler";
+    lauf2.ende = Date.now();
     ereignis("fehler", e.message);
-    speichere(lauf, opts.modulOrdner);
+    speichere(lauf2, opts.modulOrdner);
   });
   kind.on("close", (code, signal) => {
     log.end();
     if (prozesse.get(opts.modulId) === kind) prozesse.delete(opts.modulId);
-    lauf.ende = Date.now();
-    if (lauf.status === "abgebrochen") {
+    lauf2.ende = Date.now();
+    if (lauf2.status === "abgebrochen") {
       ereignis("info", "Abgebrochen.");
-    } else if (lauf.status === "pausiert" && !limitText) {
+    } else if (lauf2.status === "pausiert" && !limitText) {
     } else if (limitText) {
       const reset = resetZeit(limitText);
-      if ((lauf.versuch ?? 1) >= MAX_VERSUCHE) {
-        lauf.status = "fehler";
+      if ((lauf2.versuch ?? 1) >= MAX_VERSUCHE) {
+        lauf2.status = "fehler";
         ereignis("fehler", `Nutzungslimit erreicht; nach ${MAX_VERSUCHE} Versuchen nicht mehr automatisch fortgesetzt.`);
       } else {
-        lauf.status = "pausiert";
-        lauf.limit = kurz(limitText, 200);
-        lauf.fortsetzen_um = (reset ?? Date.now() + 30 * 6e4) + 2 * 6e4;
-        ereignis("info", `Pausiert: Nutzungslimit erreicht. Geht automatisch um ${new Date(lauf.fortsetzen_um).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} weiter.`);
+        lauf2.status = "pausiert";
+        lauf2.limit = kurz(limitText, 200);
+        lauf2.fortsetzen_um = (reset ?? Date.now() + 30 * 6e4) + 2 * 6e4;
+        ereignis("info", `Pausiert: Nutzungslimit erreicht. Geht automatisch um ${new Date(lauf2.fortsetzen_um).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} weiter.`);
       }
     } else {
-      lauf.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
-      if (lauf.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
-      ereignis("info", lauf.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
-      if (lauf.status === "fertig") {
+      lauf2.status = signal ? "abgebrochen" : code === 0 ? "fertig" : "fehler";
+      if (lauf2.status === "fehler" && stderr.trim()) ereignis("fehler", kurz(stderr, 600));
+      ereignis("info", lauf2.status === "fertig" ? "Fertig." : `Beendet mit Code ${code}.`);
+      if (lauf2.status === "fertig") {
         try {
           nachErfolg(opts.modulId, opts.auftrag, anweisung);
         } catch (e) {
@@ -1499,12 +1505,12 @@ function laufStarten(opts) {
         }
       }
     }
-    speichere(lauf, opts.modulOrdner);
-    planeFortsetzung(lauf);
+    speichere(lauf2, opts.modulOrdner);
+    planeFortsetzung(lauf2);
     melde();
   });
   melde();
-  return lauf;
+  return lauf2;
 }
 function laufFortsetzen(modulId, modell) {
   const alt = laeufe.get(modulId);
@@ -1562,9 +1568,97 @@ function alleAbbrechen() {
   }
 }
 
+// server/chat.ts
+var MAX_BILDER = 40;
+async function seitenBilder(ordner, dateien, tmp) {
+  const bilder = [];
+  const zeilen = [];
+  for (const [i, d] of dateien.entries()) {
+    const name = `${d.label ? `${d.label}: ` : ""}${d.pfad}`;
+    let seiten = [];
+    if (d.pfad.toLowerCase().endsWith(".pdf")) {
+      await new Promise((ok) => execFile2("pdftoppm", ["-r", "110", "-png", path4.join(ordner, d.pfad), path4.join(tmp, `d${i}`)], { env: { ...process.env, PATH: suchPfad() }, timeout: 6e4 }, () => ok()));
+      seiten = (await fsp4.readdir(tmp)).filter((f) => f.startsWith(`d${i}-`)).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
+    }
+    if (seiten.length && bilder.length + seiten.length <= MAX_BILDER) {
+      zeilen.push(`- ${name} \u2013 angeh\xE4ngt als Bild ${bilder.length + 1}${seiten.length > 1 ? `\u2013${bilder.length + seiten.length}` : ""} (eine Seite je Bild)`);
+      bilder.push(...seiten.map((f) => path4.join(tmp, f)));
+    } else zeilen.push(`- ${name} \u2013 nicht angeh\xE4ngt, bitte selbst lesen (PDF-Seiten als Bild ansehen)`);
+  }
+  return { bilder, zeilen };
+}
+var erstPrompt = (zeilen, frage, hinweis = "Angeh\xE4ngte Bilder sind der vollst\xE4ndige Inhalt der Datei; daf\xFCr keine Werkzeuge benutzen. Bleib bei diesen Dateien.") => `Du bist Tutor in einem Lern-Dashboard und erkl\xE4rst \xDCbungsaufgaben.
+Kontext sind diese Dateien (relativ zum aktuellen Ordner):
+${zeilen.join("\n")}
+${hinweis}
+Antworte auf Deutsch in Markdown, Formeln in LaTeX mit $\u2026$ bzw. $$\u2026$$. \xC4ndere keine Dateien, keine Datei-Zitate.
+
+${frage}`;
+var CLAUDE = "claude:";
+function lauf(befehl2, args2, eingabe, o) {
+  return new Promise((ok, nein) => {
+    const kind = spawn2(befehl2, args2, { cwd: o.ordner, env: { ...process.env, PATH: suchPfad() }, signal: o.signal, timeout: 10 * 60 * 1e3 });
+    let thread = o.thread ?? "";
+    let antwort = "";
+    let fehler = "";
+    let rest = "";
+    let stderr = "";
+    const zeile = (z) => {
+      if (!z.startsWith("{")) return;
+      try {
+        const ev = JSON.parse(z);
+        if (ev.type === "thread.started") thread = ev.thread_id;
+        else if (ev.type === "item.completed" && ev.item?.type === "agent_message") antwort = ev.item.text;
+        else if (ev.type === "error" || ev.type === "turn.failed") fehler = ev.message ?? ev.error?.message ?? fehler;
+        else if (ev.type === "result") {
+          if (ev.is_error) fehler = String(ev.result ?? "Claude Code meldet einen Fehler.");
+          else [antwort, thread] = [String(ev.result ?? ""), CLAUDE + ev.session_id];
+        }
+      } catch {
+      }
+    };
+    kind.stdout.on("data", (d) => {
+      const zeilen = (rest + d).split("\n");
+      rest = zeilen.pop() ?? "";
+      zeilen.forEach(zeile);
+    });
+    kind.stderr.on("data", (d) => stderr = (stderr + d).slice(-2e3));
+    kind.on("error", (e) => nein(Object.assign(new Error(e.message), { code: e.code, status: 500 })));
+    kind.on("close", () => {
+      zeile(rest);
+      if (antwort && thread && !fehler) return ok({ antwort: antwort.replace(/:codex-file-citation\{path="([^"]*)"[^}]*\}/g, (_m, p) => path4.basename(p)).trim(), thread });
+      nein(Object.assign(new Error(fehler || stderr.trim().split("\n").pop() || "Keine Antwort erhalten."), { status: 502 }));
+    });
+    kind.stdin.end(eingabe);
+  });
+}
+function claudeRunde(o) {
+  const info2 = claudeInfo();
+  if (!info2.verfuegbar || !info2.pfad) throw Object.assign(new Error("Weder Codex noch Claude Code wurden gefunden. F\xFCr den Chat eines von beiden installieren und anmelden (Terminal: \u201Ecodex login\u201C bzw. \u201Eclaude\u201C)."), { status: 404 });
+  const args2 = ["-p", "--output-format", "json", "--allowedTools", "Read", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"];
+  if (o.modell) args2.push("--model", o.modell);
+  if (o.thread) args2.push("--resume", o.thread.slice(CLAUDE.length));
+  const zeilen = o.dateien.map((d) => `- ${d.label ? `${d.label}: ` : ""}${d.pfad}`);
+  return lauf(info2.pfad, args2, o.thread ? o.frage : erstPrompt(zeilen, o.frage, "Lies sie zuerst vollst\xE4ndig mit dem Read-Werkzeug. Bleib bei diesen Dateien."), o);
+}
+async function chatRunde(o) {
+  if (o.thread?.startsWith(CLAUDE)) return claudeRunde(o);
+  if (o.thread) return lauf("codex", ["exec", "resume", "--json", "--skip-git-repo-check", o.thread, "-"], o.frage, o);
+  const tmp = await fsp4.mkdtemp(path4.join(os2.tmpdir(), "lerndashboard-chat-"));
+  try {
+    const { bilder, zeilen } = await seitenBilder(o.ordner, o.dateien, tmp);
+    return await lauf("codex", ["exec", ...bilder.flatMap((b) => ["-i", b]), "--json", "--skip-git-repo-check", "-s", "read-only", "-"], erstPrompt(zeilen, o.frage), o);
+  } catch (e) {
+    if (e.code === "ENOENT") return claudeRunde(o);
+    throw e;
+  } finally {
+    await fsp4.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 // server/basis.ts
-import fsp4 from "node:fs/promises";
-import path4 from "node:path";
+import fsp5 from "node:fs/promises";
+import path5 from "node:path";
 
 // shared/aenderungen.ts
 function aktiverPlan(m) {
@@ -1738,7 +1832,7 @@ var themenStand = (m) => Object.fromEntries(
 );
 async function startBasisSichern(modulOrdner, m) {
   const b = { zeit: jetzt(), planung: m.planung, themen: themenStand(m) };
-  await atomarSchreiben(path4.join(modulOrdner, PFADE.startBasis), JSON.stringify(b, null, 2) + "\n");
+  await atomarSchreiben(path5.join(modulOrdner, PFADE.startBasis), JSON.stringify(b, null, 2) + "\n");
 }
 async function aenderungenErmitteln(_modulOrdner, m) {
   return aenderungenBerechnen(m, heute(), jetzt());
@@ -1747,14 +1841,14 @@ async function aenderungenSchreiben(modulOrdner, m) {
   const a = await aenderungenErmitteln(modulOrdner, m);
   if (!a) return null;
   const aus = { ...a, hinweis: "Vom Lerndashboard beim Start von \u201EAktualisieren\u201C geschrieben. Claude liest diese Datei nur (Prompt 2.3, 7.6, 7.7)." };
-  await atomarSchreiben(path4.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
+  await atomarSchreiben(path5.join(modulOrdner, PFADE.aenderungen), JSON.stringify(aus, null, 2) + "\n");
   return a;
 }
 async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
-  const ordner = path4.join(moduleDir2, modulId);
+  const ordner = path5.join(moduleDir2, modulId);
   let start = null;
   try {
-    start = JSON.parse(await fsp4.readFile(path4.join(ordner, PFADE.startBasis), "utf8"));
+    start = JSON.parse(await fsp5.readFile(path5.join(ordner, PFADE.startBasis), "utf8"));
   } catch {
   }
   const m = await scanModul(moduleDir2, modulId);
@@ -1765,7 +1859,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
   const nurBearbeitetes = teilweise && (!!alt || inventar.size > 0);
   const material = {};
   for (const d of m.materialInfo) {
-    const jetztE = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path4.join(ordner, d.pfad), d.groesse, d.geaendert) };
+    const jetztE = { groesse: d.groesse, geaendert: d.geaendert, sha256: await sha256(path5.join(ordner, d.pfad), d.groesse, d.geaendert) };
     if (!nurBearbeitetes) {
       material[d.pfad] = jetztE;
       continue;
@@ -1784,15 +1878,15 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
     themen: alt ? alt.themen : start?.themen ?? themenStand(m),
     material
   };
-  await atomarSchreiben(path4.join(ordner, PFADE.planBasis), JSON.stringify(b, null, 1) + "\n");
+  await atomarSchreiben(path5.join(ordner, PFADE.planBasis), JSON.stringify(b, null, 1) + "\n");
 }
 
 // shared/version.ts
-var VERSION = "2.10.0";
+var VERSION = "2.11.0";
 
 // server/main.ts
-var hier = path5.dirname(fileURLToPath(import.meta.url));
-var appDir = path5.resolve(hier, "..");
+var hier = path6.dirname(fileURLToPath(import.meta.url));
+var appDir = path6.resolve(hier, "..");
 function argWert(args2, name) {
   const i = args2.indexOf(name);
   if (i !== -1 && args2[i + 1]) return args2[i + 1];
@@ -1801,8 +1895,8 @@ function argWert(args2, name) {
 }
 var args = process.argv.slice(2);
 var befehl = args[0] && (!args[0].startsWith("-") || ["--version", "--help"].includes(args[0])) ? args[0] : "serve";
-var root = path5.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path5.resolve(appDir, ".."));
-var moduleDir = path5.join(root, "Module");
+var root = path6.resolve(argWert(args, "--root") ?? process.env.LERNDASHBOARD_ROOT ?? path6.resolve(appDir, ".."));
+var moduleDir = path6.join(root, "Module");
 if (befehl === "validate") await validieren(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "anki") await ankiBefehl(args.slice(1).filter((a) => !a.startsWith("--") && a !== argWert(args, "--root")));
 else if (befehl === "serve") await starten();
@@ -1824,7 +1918,7 @@ function hilfe() {
 }
 async function ankiBefehl(ziele) {
   const ids = (ziele.length ? ziele.map((t) => t.replace(/\/$/, "").split("/").pop()) : fs5.readdirSync(moduleDir)).filter(
-    (id) => fs5.existsSync(path5.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt"))
+    (id) => fs5.existsSync(path6.join(moduleDir, id, "Lernprogramm", "05_Anki", "deck.txt"))
   );
   if (!ids.length) {
     console.error("Kein Anki-Deck gefunden (Lernprogramm/05_Anki/deck.txt).");
@@ -1832,7 +1926,7 @@ async function ankiBefehl(ziele) {
   }
   let fehler = 0;
   for (const id of ids) {
-    const r = await ankiReparieren(path5.join(moduleDir, id), id);
+    const r = await ankiReparieren(path6.join(moduleDir, id), id);
     fehler += r.doppelt.length;
     console.log(`${r.doppelt.length ? "\u2717" : "\u2713"} ${id}: ${r.karten} Karten, ${r.geaendert ? `angepasst (${r.ohnePraefix} IDs mit Pr\xE4fix versehen, Stapel ${ankiStapel(id)}), alte Fassung in 99_Archiv` : "schon in Ordnung"}`);
     if (r.doppelt.length) console.log(`   FEHLER doppelte Karten-IDs: ${r.doppelt.join(", ")}`);
@@ -1843,7 +1937,7 @@ async function validieren(ziele) {
   const z = await scanAlles(root, moduleDir);
   let module = z.module;
   if (ziele.length) {
-    module = z.module.filter((m) => ziele.some((t) => path5.resolve(t) === m.ordner || t.replace(/\/$/, "").split("/").pop() === m.id));
+    module = z.module.filter((m) => ziele.some((t) => path6.resolve(t) === m.ordner || t.replace(/\/$/, "").split("/").pop() === m.id));
     if (!module.length) {
       console.error(`Kein passendes Modul unter ${moduleDir} gefunden (${ziele.join(", ")}).`);
       process.exit(2);
@@ -1866,7 +1960,7 @@ ${fehler} Fehler.` : "\nAlles g\xFCltig.");
 async function starten() {
   const port = Number(argWert(args, "--port") ?? process.env.LERNDASHBOARD_PORT ?? process.env.PORT ?? 4747);
   const host = "127.0.0.1";
-  const clientDir = path5.join(appDir, "dist", "client");
+  const clientDir = path6.join(appDir, "dist", "client");
   const url = `http://localhost:${port}`;
   await claudeSuchen((await leseEinstellungen(root)).claude.pfad || void 0);
   const scan = async () => ({ ...await scanAlles(root, moduleDir), claude: claudeInfo(), laeufe: [] });
@@ -1929,14 +2023,14 @@ data: ${daten}
   }, 25e3);
   const modulOrdner = (id) => {
     if (typeof id !== "string" || !id || id.includes("/") || id.includes("\\") || id.startsWith(".")) throw httpFehler(400, "ung\xFCltiges Modul");
-    const o = path5.join(moduleDir, id);
+    const o = path6.join(moduleDir, id);
     if (!fs5.existsSync(o)) throw httpFehler(404, "Modul nicht gefunden");
     return o;
   };
   const sichererPfad = (basis, rel) => {
     if (typeof rel !== "string" || !rel) throw httpFehler(400, "Pfad fehlt");
-    const abs = path5.resolve(basis, rel);
-    if (abs !== basis && !abs.startsWith(basis + path5.sep)) throw httpFehler(403, "Pfad au\xDFerhalb des Modulordners");
+    const abs = path6.resolve(basis, rel);
+    if (abs !== basis && !abs.startsWith(basis + path6.sep)) throw httpFehler(403, "Pfad au\xDFerhalb des Modulordners");
     return abs;
   };
   const server = http.createServer(async (req, res) => {
@@ -1976,8 +2070,8 @@ data: ${stand}
       }
       if (p === "/api/anki" && req.method === "GET") {
         const o = modulOrdner(u.searchParams.get("modul"));
-        const id = path5.basename(o);
-        const roh = await fsp5.readFile(path5.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+        const id = path6.basename(o);
+        const roh = await fsp6.readFile(path6.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
           throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
         });
         const name = `${id}-Anki.txt`;
@@ -2025,23 +2119,23 @@ data: ${stand}
           const o = modulOrdner(body.modul);
           const r = await linksSpeichern(o, { links: body.links, formelblatt: body.formelblatt });
           const idx = zustand.module.findIndex((m) => m.ordner === o);
-          if (idx !== -1) zustand.module[idx] = await scanModul(moduleDir, path5.basename(o));
+          if (idx !== -1) zustand.module[idx] = await scanModul(moduleDir, path6.basename(o));
           meldeZustand();
           return senden(res, 200, { ok: true, ...r });
         }
         if (p === "/api/anki-oeffnen") {
           const o = modulOrdner(body.modul);
-          const id = path5.basename(o);
+          const id = path6.basename(o);
           if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
-          const roh = await fsp5.readFile(path5.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
+          const roh = await fsp6.readFile(path6.join(o, "Lernprogramm", "05_Anki", "deck.txt"), "utf8").catch(() => {
             throw httpFehler(404, "Kein Anki-Deck in diesem Kurs");
           });
-          const dir = path5.join(os2.tmpdir(), "Lerndashboard-Anki");
-          await fsp5.mkdir(dir, { recursive: true });
-          const datei2 = path5.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
-          await fsp5.writeFile(datei2, ankiNormalisieren(roh, id).text, "utf8");
+          const dir = path6.join(os3.tmpdir(), "Lerndashboard-Anki");
+          await fsp6.mkdir(dir, { recursive: true });
+          const datei2 = path6.join(dir, `${id.replace(/[^\p{L}\p{N}._-]+/gu, "_")}-Anki.txt`);
+          await fsp6.writeFile(datei2, ankiNormalisieren(roh, id).text, "utf8");
           await new Promise(
-            (ok, nein) => execFile2("open", ["-a", "Anki", datei2], (err) => err ? nein(httpFehler(404, "Anki wurde nicht gefunden. Lade die Datei herunter und importiere sie in Anki \xFCber Datei \u2192 Importieren.")) : ok())
+            (ok, nein) => execFile3("open", ["-a", "Anki", datei2], (err) => err ? nein(httpFehler(404, "Anki wurde nicht gefunden. Lade die Datei herunter und importiere sie in Anki \xFCber Datei \u2192 Importieren.")) : ok())
           );
           return senden(res, 200, { ok: true });
         }
@@ -2058,6 +2152,22 @@ data: ${stand}
           meldeZustand();
           return senden(res, 200, { ok: true, id: name });
         }
+        if (p === "/api/chat") {
+          const o = modulOrdner(body.modul);
+          const dateien = (Array.isArray(body.dateien) ? body.dateien : []).slice(0, 8).map((d) => {
+            const abs = sichererPfad(o, d?.pfad);
+            if (!fs5.existsSync(abs)) throw httpFehler(404, `Datei nicht gefunden: ${d.pfad}`);
+            return { pfad: path6.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : void 0 };
+          });
+          const frage = String(body.frage ?? "").trim();
+          if (!frage || frage.length > 2e4) throw httpFehler(400, "Frage fehlt oder ist zu lang");
+          const thread = body.thread == null ? void 0 : String(body.thread);
+          if (thread !== void 0 && !/^(claude:)?[0-9a-f-]{36}$/i.test(thread)) throw httpFehler(400, "ung\xFCltige Unterhaltung");
+          if (!thread && !dateien.length) throw httpFehler(400, "Dateien fehlen");
+          const ab = new AbortController();
+          res.on("close", () => ab.abort());
+          return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, modell: zustand.einstellungen.claude.modell || void 0, signal: ab.signal }));
+        }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
           if (!claudeInfo().verfuegbar) await claudeSuchen(zustand.einstellungen.claude.pfad || void 0);
@@ -2069,12 +2179,12 @@ data: ${stand}
             if (aktiverPlan(mz)) await aenderungenSchreiben(o, mz);
           }
           const anweisung = typeof body.anweisung === "string" && body.anweisung.trim() ? body.anweisung.trim().slice(0, ANWEISUNG_MAX) : void 0;
-          const lauf = laufStarten({ root, modulId: path5.basename(o), modulOrdner: o, auftrag, anweisung, modell: zustand.einstellungen.claude.modell || void 0 });
-          return senden(res, 200, { ok: true, lauf });
+          const lauf2 = laufStarten({ root, modulId: path6.basename(o), modulOrdner: o, auftrag, anweisung, modell: zustand.einstellungen.claude.modell || void 0 });
+          return senden(res, 200, { ok: true, lauf: lauf2 });
         }
         if (p === "/api/claude/fortsetzen") {
           const o = modulOrdner(body.modul);
-          return senden(res, 200, { ok: true, lauf: laufFortsetzen(path5.basename(o), zustand.einstellungen.claude.modell || void 0) });
+          return senden(res, 200, { ok: true, lauf: laufFortsetzen(path6.basename(o), zustand.einstellungen.claude.modell || void 0) });
         }
         if (p === "/api/claude/verwerfen") {
           return senden(res, 200, { ok: laufVerwerfen(String(body.modul ?? "")) });
@@ -2094,12 +2204,12 @@ data: ${stand}
           if (process.platform !== "darwin") throw httpFehler(501, "\xD6ffnen in Apps geht nur auf macOS");
           const mit = String(body.mit ?? "standard");
           const a = mit === "vorschau" ? ["-a", "Preview", abs] : mit === "finder" ? ["-R", abs] : [abs];
-          await new Promise((ok, nein) => execFile2("open", a, (err) => err ? nein(httpFehler(500, err.message)) : ok()));
+          await new Promise((ok, nein) => execFile3("open", a, (err) => err ? nein(httpFehler(500, err.message)) : ok()));
           return senden(res, 200, { ok: true });
         }
         if (p === "/api/module-oeffnen") {
           if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
-          execFile2("open", [moduleDir]);
+          execFile3("open", [moduleDir]);
           return senden(res, 200, { ok: true });
         }
         if (p === "/api/beenden") {
@@ -2107,7 +2217,7 @@ data: ${stand}
           alleAbbrechen();
           setTimeout(() => {
             if (process.env.LERNDASHBOARD_DIENST === "1") {
-              execFile2("/bin/bash", [path5.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
+              execFile3("/bin/bash", [path6.join(appDir, "scripts", "dienst.sh"), "stop"], () => process.exit(0));
             } else process.exit(0);
           }, 200);
           return;
@@ -2123,7 +2233,7 @@ data: ${stand}
           const ziel = String(body.url ?? "");
           if (!/^https:\/\/claude\.ai\//.test(ziel)) throw httpFehler(400, "Nur claude.ai-Adressen");
           if (process.platform !== "darwin") throw httpFehler(501, "nur macOS");
-          execFile2("open", [ziel]);
+          execFile3("open", [ziel]);
           return senden(res, 200, { ok: true });
         }
       }
@@ -2135,7 +2245,7 @@ data: ${stand}
       let datei = sichererPfadStatic(clientDir, p);
       if (!datei || !fs5.existsSync(datei) || fs5.statSync(datei).isDirectory()) {
         if (p.startsWith("/pdfjs/") || p.startsWith("/assets/")) return senden(res, 404, { fehler: "nicht gefunden" });
-        datei = path5.join(clientDir, "index.html");
+        datei = path6.join(clientDir, "index.html");
       }
       return await dateiSenden(req, res, datei, p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : p.startsWith("/pdfjs/") ? "public, max-age=604800" : "no-cache");
     } catch (e) {
@@ -2148,7 +2258,7 @@ data: ${stand}
   server.on("error", (e) => {
     if (e.code === "EADDRINUSE") {
       console.log(`Port ${port} ist belegt \u2013 l\xE4uft das Dashboard schon? \u2192 ${url}`);
-      if (args.includes("--open") && process.platform === "darwin") execFile2("open", [url]);
+      if (args.includes("--open") && process.platform === "darwin") execFile3("open", [url]);
       process.exit(0);
     }
     throw e;
@@ -2157,7 +2267,7 @@ data: ${stand}
     console.log(`Lerndashboard ${VERSION} l\xE4uft: ${url}`);
     console.log(`Wurzel: ${root}`);
     console.log(`Module: ${zustand.module.map((m) => m.id).join(", ") || "(noch keine)"}`);
-    if (args.includes("--open") && process.platform === "darwin") execFile2("open", [url]);
+    if (args.includes("--open") && process.platform === "darwin") execFile3("open", [url]);
   });
 }
 function httpFehler(status, meldung) {
@@ -2185,7 +2295,7 @@ async function jsonBody(req) {
   }
 }
 function sichererPfadStatic(basis, p) {
-  const abs = path5.resolve(basis, "." + decodeURIComponent(p));
+  const abs = path6.resolve(basis, "." + decodeURIComponent(p));
   return abs.startsWith(basis) ? abs : null;
 }
 var MIME = {
@@ -2220,19 +2330,19 @@ var MIME = {
 async function dateiSenden(req, res, abs, cache2 = "no-cache", material = false) {
   let st;
   try {
-    st = await fsp5.stat(abs);
+    st = await fsp6.stat(abs);
   } catch {
     throw httpFehler(404, "Datei nicht gefunden");
   }
   if (!st.isFile()) throw httpFehler(400, "Keine Datei");
-  const typ = MIME[path5.extname(abs).toLowerCase()] ?? "application/octet-stream";
+  const typ = MIME[path6.extname(abs).toLowerCase()] ?? "application/octet-stream";
   const headers = {
     "Content-Type": typ,
     "Accept-Ranges": "bytes",
     "Cache-Control": cache2,
     "Last-Modified": st.mtime.toUTCString(),
     "X-Mtime": String(st.mtimeMs),
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path5.basename(abs))}`,
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path6.basename(abs))}`,
     ...material && /html|svg|xml/.test(typ) ? { "Content-Security-Policy": "sandbox" } : {}
   };
   const range = req.headers.range;
