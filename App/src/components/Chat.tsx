@@ -9,8 +9,26 @@ interface ChatStand {
   thread?: string;
   laeuft: boolean;
 }
-// Überlebt das Schließen der Vorschau (bis zum Neuladen der Seite); Schlüssel = Modul + erste Datei
-const chats = new Map<string, ChatStand>();
+// Ein Chat pro Aufgabe (Schlüssel = Modul + erste Datei), im Browser gemerkt, damit er Neuladen und Neustart übersteht.
+// shortcut: liegt im localStorage dieses Browsers (die letzten 50 Chats), nicht im Modulordner – dorthin verlegen, wenn Chats zwischen Browsern oder Rechnern geteilt werden sollen
+const CHATS_KEY = "lerndashboard.chats";
+const chats = new Map<string, ChatStand>(
+  (() => {
+    try {
+      return JSON.parse(localStorage.getItem(CHATS_KEY) ?? "[]");
+    } catch {
+      return [];
+    }
+  })(),
+);
+function merkeChats() {
+  const alle = [...chats].filter(([, c]) => c.nachrichten.length).map(([k, c]) => [k, { ...c, laeuft: false }]);
+  try {
+    localStorage.setItem(CHATS_KEY, JSON.stringify(alle.slice(-50)));
+  } catch {
+    /* Speicher voll oder privates Fenster – dann eben nur bis zum Neuladen */
+  }
+}
 
 /* ---------- Schnelleinstellungen: Weg, Modell, Fast Mode – pro Browser gemerkt; der API-Key liegt nur auf dem Server ---------- */
 interface Wahl {
@@ -102,6 +120,7 @@ export function Chat({ dateien }: { dateien: ViewerEintrag[] }) {
       c.nachrichten.push({ von: "fehler", text: (e as Error).message });
     }
     c.laeuft = false;
+    merkeChats();
     neu((n) => n + 1);
   };
 
@@ -142,6 +161,7 @@ export function Chat({ dateien }: { dateien: ViewerEintrag[] }) {
             aria-label="Neuen Chat beginnen"
             onClick={() => {
               chats.delete(key);
+              merkeChats();
               neu((n) => n + 1);
             }}
           >

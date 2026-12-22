@@ -212,8 +212,8 @@ pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndash
 - Der Tab „Chat" in der Vorschau beantwortet Fragen zu den gerade offenen Dateien (z. B. Aufgabe und Lösung), ohne
   Screenshots und Programmwechsel. Ist die Codex-CLI installiert und angemeldet (`codex login`), antwortet ChatGPT über
   dein ChatGPT-Konto; sonst antwortet Claude Code. Beide dürfen dabei nur lesen. Mit Poppler (`brew install poppler`)
-  antwortet ChatGPT schneller, weil die PDF-Seiten vorab als Bilder mitgegeben werden. Der Verlauf bleibt bis zum
-  Neuladen der Seite. Option+1, Option+2, … wechselt zwischen den Tabs der Vorschau.
+  antwortet ChatGPT schneller, weil die PDF-Seiten vorab als Bilder mitgegeben werden. Der Verlauf bleibt pro
+  Aufgabe im Browser gespeichert. Option+1, Option+2, … wechselt zwischen den Tabs der Vorschau.
   Über das Zahnrad neben „Senden" lässt sich stattdessen die OpenAI-API wählen (eigener API-Key, Abrechnung pro
   Nutzung): Die Antwort erscheint dann live Wort für Wort, Modell und „Fast Mode" sind einstellbar. Der Key liegt nur
   lokal in der Datei `.openai-key` (von Git ausgenommen) und wird im Browser nie wieder angezeigt.

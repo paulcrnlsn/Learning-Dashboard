@@ -2002,7 +2002,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
 }
 
 // shared/version.ts
-var VERSION = "2.12.0";
+var VERSION = "2.12.1";
 
 // server/main.ts
 var hier = path6.dirname(fileURLToPath(import.meta.url));
