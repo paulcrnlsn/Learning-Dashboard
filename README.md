@@ -214,6 +214,11 @@ pnpm build   # Typprüfung, Frontend nach dist/client, Server nach dist/lerndash
   dein ChatGPT-Konto; sonst antwortet Claude Code. Beide dürfen dabei nur lesen. Mit Poppler (`brew install poppler`)
   antwortet ChatGPT schneller, weil die PDF-Seiten vorab als Bilder mitgegeben werden. Der Verlauf bleibt bis zum
   Neuladen der Seite. Option+1, Option+2, … wechselt zwischen den Tabs der Vorschau.
+  Über das Zahnrad neben „Senden" lässt sich stattdessen die OpenAI-API wählen (eigener API-Key, Abrechnung pro
+  Nutzung): Die Antwort erscheint dann live Wort für Wort, Modell und „Fast Mode" sind einstellbar. Der Key liegt nur
+  lokal in der Datei `.openai-key` (von Git ausgenommen) und wird im Browser nie wieder angezeigt.
+  Bei langen PDFs (z. B. einem ganzen Skript) geht nur der Ausschnitt um die Seiten von Aufgabe und Lösung mit; auch
+  dafür wird Poppler gebraucht.
 - Stoppst du das Dashboard während eines Claude-Laufs, wird der Lauf pausiert und beim nächsten Start
   automatisch fortgesetzt. Wer das nicht will: im Tab Planung „Nicht fortsetzen“.
 

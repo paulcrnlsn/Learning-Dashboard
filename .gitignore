@@ -1,6 +1,7 @@
 # Persönliche Daten – bleiben lokal
 /Module/
 /einstellungen.json
+/.openai-key
 
 # System und Werkzeuge
 .DS_Store

@@ -1031,10 +1031,10 @@ async function modulAnlegen(moduleDir2, nameRoh) {
 }
 var MAX_UPLOAD = 1024 * 1024 * 1024;
 async function dateiHochladen(modulOrdner, rel, req) {
-  const teile = rel.split("/").filter((t) => t && t !== "." && t !== "..");
-  if (!teile.length || teile.some((t) => t.startsWith(".") || t.length > 200)) throw Object.assign(new Error("ung\xFCltiger Dateipfad"), { status: 400 });
+  const teile2 = rel.split("/").filter((t) => t && t !== "." && t !== "..");
+  if (!teile2.length || teile2.some((t) => t.startsWith(".") || t.length > 200)) throw Object.assign(new Error("ung\xFCltiger Dateipfad"), { status: 400 });
   const basis = path2.join(modulOrdner, PFADE.material);
-  let ziel = path2.join(basis, ...teile);
+  let ziel = path2.join(basis, ...teile2);
   if (!ziel.startsWith(basis + path2.sep)) throw Object.assign(new Error("Pfad au\xDFerhalb von Material/"), { status: 403 });
   const laenge = Number(req.headers["content-length"] ?? 0);
   if (laenge > MAX_UPLOAD) throw Object.assign(new Error("Datei zu gro\xDF (max. 1 GB)"), { status: 413 });
@@ -1570,30 +1570,71 @@ function alleAbbrechen() {
 
 // server/chat.ts
 var MAX_BILDER = 40;
-async function seitenBilder(ordner, dateien, tmp) {
+var LANG = 30;
+var poppler = (befehl2, args2) => new Promise((ok) => execFile2(befehl2, args2, { env: { ...process.env, PATH: suchPfad() }, timeout: 6e4 }, (err, out) => ok(err ? null : String(out))));
+async function teile(o) {
+  const jePfad = /* @__PURE__ */ new Map();
+  for (const d of o.dateien) jePfad.set(d.pfad, [...jePfad.get(d.pfad) ?? [], d]);
+  const out = [];
+  for (const [pfad, ds] of jePfad) {
+    const labels = [...new Set(ds.map((d) => (d.label ?? "") + (d.label && d.seite ? ` (ab Seite ${d.seite})` : "")).filter(Boolean))].join(", ");
+    const t = { name: `${labels ? `${labels}: ` : ""}${path4.basename(pfad)}`, pfad };
+    if (pfad.toLowerCase().endsWith(".pdf")) {
+      const n = Number(/^Pages:\s+(\d+)/m.exec(await poppler("pdfinfo", [path4.join(o.ordner, pfad)]) ?? "")?.[1]);
+      if (n) t.gesamt = n;
+      const ab = ds.map((d) => d.seite).filter((x) => !!x);
+      if (n > LANG && ab.length) t.seiten = [...new Set(ab.flatMap((a) => Array.from({ length: 8 }, (_, k) => a - 1 + k)))].filter((x) => x >= 1 && x <= n).sort((a, b) => a - b);
+    }
+    out.push(t);
+  }
+  return out;
+}
+function bereich(seiten) {
+  const out = [];
+  for (let k = 0; k < seiten.length; ) {
+    let e = k;
+    while (seiten[e + 1] === seiten[e] + 1) e++;
+    out.push(e > k ? `${seiten[k]}\u2013${seiten[e]}` : `${seiten[k]}`);
+    k = e + 1;
+  }
+  return out.join(", ");
+}
+async function rendern(o, t, seiten, tmp, nr) {
+  for (let k = 0; k < seiten.length; ) {
+    let e = k;
+    while (seiten[e + 1] === seiten[e] + 1) e++;
+    await poppler("pdftoppm", ["-r", "110", "-png", "-f", String(seiten[k]), "-l", String(seiten[e]), path4.join(o.ordner, t.pfad), path4.join(tmp, `d${nr}`)]);
+    k = e + 1;
+  }
+  return (await fsp4.readdir(tmp)).filter((f) => f.startsWith(`d${nr}-`)).sort((a, b) => a.localeCompare(b, void 0, { numeric: true })).map((f) => path4.join(tmp, f));
+}
+async function seitenBilder(o, tmp) {
   const bilder = [];
   const zeilen = [];
-  for (const [i, d] of dateien.entries()) {
-    const name = `${d.label ? `${d.label}: ` : ""}${d.pfad}`;
-    let seiten = [];
-    if (d.pfad.toLowerCase().endsWith(".pdf")) {
-      await new Promise((ok) => execFile2("pdftoppm", ["-r", "110", "-png", path4.join(ordner, d.pfad), path4.join(tmp, `d${i}`)], { env: { ...process.env, PATH: suchPfad() }, timeout: 6e4 }, () => ok()));
-      seiten = (await fsp4.readdir(tmp)).filter((f) => f.startsWith(`d${i}-`)).sort((a, b) => a.localeCompare(b, void 0, { numeric: true }));
-    }
-    if (seiten.length && bilder.length + seiten.length <= MAX_BILDER) {
-      zeilen.push(`- ${name} \u2013 angeh\xE4ngt als Bild ${bilder.length + 1}${seiten.length > 1 ? `\u2013${bilder.length + seiten.length}` : ""} (eine Seite je Bild)`);
-      bilder.push(...seiten.map((f) => path4.join(tmp, f)));
-    } else zeilen.push(`- ${name} \u2013 nicht angeh\xE4ngt, bitte selbst lesen (PDF-Seiten als Bild ansehen)`);
+  for (const [i, t] of (await teile(o)).entries()) {
+    const seiten = t.seiten ?? Array.from({ length: t.gesamt ?? 0 }, (_, k) => k + 1);
+    const neu = seiten.length && bilder.length + seiten.length <= MAX_BILDER ? await rendern(o, t, seiten, tmp, i) : [];
+    if (neu.length) {
+      zeilen.push(`- ${t.name} (${t.pfad}) \u2013 angeh\xE4ngt als Bild ${bilder.length + 1}${neu.length > 1 ? `\u2013${bilder.length + neu.length}` : ""}: ${t.seiten ? `Seiten ${bereich(seiten)} von ${t.gesamt}; nur wenn das nicht reicht, weitere Seiten selbst nachlesen` : "alle Seiten"}`);
+      bilder.push(...neu);
+    } else zeilen.push(`- ${t.name} (${t.pfad}) \u2013 nicht angeh\xE4ngt, bitte selbst lesen (PDF-Seiten als Bild ansehen${t.seiten ? `; relevant sind die Seiten ${bereich(seiten)}` : ""})`);
   }
   return { bilder, zeilen };
 }
-var erstPrompt = (zeilen, frage, hinweis = "Angeh\xE4ngte Bilder sind der vollst\xE4ndige Inhalt der Datei; daf\xFCr keine Werkzeuge benutzen. Bleib bei diesen Dateien.") => `Du bist Tutor in einem Lern-Dashboard und erkl\xE4rst \xDCbungsaufgaben.
+var ROLLE = "Du bist Tutor in einem Lern-Dashboard und erkl\xE4rst \xDCbungsaufgaben.";
+var FORMAT = "Antworte auf Deutsch in Markdown, Formeln in LaTeX mit $\u2026$ bzw. $$\u2026$$.";
+var verlaufText = (v) => v?.length ? `Bisheriges Gespr\xE4ch:
+${v.map((n) => `${n.von === "ich" ? "Frage" : "Antwort"}: ${n.text}`).join("\n\n")}
+
+Neue Frage:
+` : "";
+var erstPrompt = (o, zeilen, hinweis = "F\xFCr angeh\xE4ngte Bilder keine Werkzeuge benutzen. Bleib bei diesen Dateien.") => `${ROLLE}
 Kontext sind diese Dateien (relativ zum aktuellen Ordner):
 ${zeilen.join("\n")}
 ${hinweis}
-Antworte auf Deutsch in Markdown, Formeln in LaTeX mit $\u2026$ bzw. $$\u2026$$. \xC4ndere keine Dateien, keine Datei-Zitate.
+${FORMAT} \xC4ndere keine Dateien, keine Datei-Zitate.
 
-${frage}`;
+${verlaufText(o.verlauf)}${o.frage}`;
 var CLAUDE = "claude:";
 function lauf(befehl2, args2, eingabe, o) {
   return new Promise((ok, nein) => {
@@ -1632,28 +1673,107 @@ function lauf(befehl2, args2, eingabe, o) {
     kind.stdin.end(eingabe);
   });
 }
-function claudeRunde(o) {
+async function claudeRunde(o) {
   const info2 = claudeInfo();
   if (!info2.verfuegbar || !info2.pfad) throw Object.assign(new Error("Weder Codex noch Claude Code wurden gefunden. F\xFCr den Chat eines von beiden installieren und anmelden (Terminal: \u201Ecodex login\u201C bzw. \u201Eclaude\u201C)."), { status: 404 });
   const args2 = ["-p", "--output-format", "json", "--allowedTools", "Read", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"];
   if (o.modell) args2.push("--model", o.modell);
   if (o.thread) args2.push("--resume", o.thread.slice(CLAUDE.length));
-  const zeilen = o.dateien.map((d) => `- ${d.label ? `${d.label}: ` : ""}${d.pfad}`);
-  return lauf(info2.pfad, args2, o.thread ? o.frage : erstPrompt(zeilen, o.frage, "Lies sie zuerst vollst\xE4ndig mit dem Read-Werkzeug. Bleib bei diesen Dateien."), o);
+  const zeilen = (await teile(o)).map((t) => `- ${t.name} (${t.pfad})${t.seiten ? ` \u2013 relevant sind die Seiten ${bereich(t.seiten)} von ${t.gesamt}, lies nur diese` : ""}`);
+  return lauf(info2.pfad, args2, o.thread ? o.frage : erstPrompt(o, zeilen, "Lies sie zuerst mit dem Read-Werkzeug. Bleib bei diesen Dateien."), o);
 }
 async function chatRunde(o) {
   if (o.thread?.startsWith(CLAUDE)) return claudeRunde(o);
   if (o.thread) return lauf("codex", ["exec", "resume", "--json", "--skip-git-repo-check", o.thread, "-"], o.frage, o);
   const tmp = await fsp4.mkdtemp(path4.join(os2.tmpdir(), "lerndashboard-chat-"));
   try {
-    const { bilder, zeilen } = await seitenBilder(o.ordner, o.dateien, tmp);
-    return await lauf("codex", ["exec", ...bilder.flatMap((b) => ["-i", b]), "--json", "--skip-git-repo-check", "-s", "read-only", "-"], erstPrompt(zeilen, o.frage), o);
+    const { bilder, zeilen } = await seitenBilder(o, tmp);
+    return await lauf("codex", ["exec", ...bilder.flatMap((b) => ["-i", b]), "--json", "--skip-git-repo-check", "-s", "read-only", "-"], erstPrompt(o, zeilen), o);
   } catch (e) {
     if (e.code === "ENOENT") return claudeRunde(o);
     throw e;
   } finally {
     await fsp4.rm(tmp, { recursive: true, force: true });
   }
+}
+var API = "api:";
+var API_MODELLE = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"];
+var TEXT_ENDUNGEN = /\.(md|txt|tex|csv|json|py|m|log)$/i;
+var keyDatei = (root2) => path4.join(root2, ".openai-key");
+var apiKeyLesen = (root2) => fsp4.readFile(keyDatei(root2), "utf8").then((k) => k.trim(), () => "");
+async function apiKeySpeichern(root2, key) {
+  if (!key) return fsp4.rm(keyDatei(root2), { force: true });
+  if (/\s/.test(key) || key.length > 400) throw Object.assign(new Error("Das sieht nicht nach einem API-Key aus."), { status: 400 });
+  await fsp4.writeFile(keyDatei(root2), key + "\n", { mode: 384 });
+  await fsp4.chmod(keyDatei(root2), 384);
+}
+async function apiAnhang(o) {
+  const out = [];
+  let bytes = 0;
+  const lesen = async (datei) => {
+    const roh = await fsp4.readFile(datei);
+    if ((bytes += roh.length) > 3e7) throw Object.assign(new Error("Die Dateien sind zusammen zu gro\xDF f\xFCr die API (\xFCber 30 MB)."), { status: 413 });
+    return roh;
+  };
+  const tmp = await fsp4.mkdtemp(path4.join(os2.tmpdir(), "lerndashboard-chat-"));
+  try {
+    for (const [i, t] of (await teile(o)).entries()) {
+      const abs = path4.join(o.ordner, t.pfad);
+      if (t.seiten) {
+        out.push({ type: "input_text", text: `Datei \u201E${t.name}\u201C \u2013 Ausschnitt: Seiten ${bereich(t.seiten)} von ${t.gesamt}, je Seite ein Bild. Reicht der Ausschnitt nicht, sag, welche Seiten fehlen.` });
+        for (const b of await rendern(o, t, t.seiten, tmp, i)) out.push({ type: "input_image", image_url: `data:image/png;base64,${(await lesen(b)).toString("base64")}` });
+      } else if (t.pfad.toLowerCase().endsWith(".pdf")) {
+        if ((t.gesamt ?? 0) > 150) throw Object.assign(new Error(`\u201E${path4.basename(t.pfad)}\u201C hat ${t.gesamt} Seiten und keine Seitenangabe \u2013 das ist zu viel f\xFCr eine Chat-Anfrage.`), { status: 413 });
+        out.push({ type: "input_file", filename: path4.basename(t.pfad), file_data: `data:application/pdf;base64,${(await lesen(abs)).toString("base64")}` }, { type: "input_text", text: `Die Datei oben ist \u201E${t.name}\u201C.` });
+      } else if (TEXT_ENDUNGEN.test(t.pfad)) out.push({ type: "input_text", text: `Datei \u201E${t.name}\u201C:
+${(await lesen(abs)).toString("utf8")}` });
+    }
+  } finally {
+    await fsp4.rm(tmp, { recursive: true, force: true });
+  }
+  return out;
+}
+async function apiRunde(o, stueck) {
+  const res = await fetch(`${process.env.OPENAI_BASE_URL || "https://api.openai.com/v1"}/responses`, {
+    method: "POST",
+    signal: o.signal,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${o.key}` },
+    body: JSON.stringify({
+      model: o.modell,
+      stream: true,
+      instructions: `${ROLLE} Die angeh\xE4ngten Dateien sind der Kontext; bleib dabei. ${FORMAT}`,
+      // wird nicht mit der Unterhaltung gespeichert, daher jede Runde
+      ...o.schnell ? { service_tier: "fast" } : {},
+      ...o.thread ? { previous_response_id: o.thread.slice(API.length) } : {},
+      input: [{ role: "user", content: [...o.thread ? [] : await apiAnhang(o), { type: "input_text", text: (o.thread ? "" : verlaufText(o.verlauf)) + o.frage }] }]
+    })
+  });
+  if (!res.ok || !res.body) {
+    const meldung = await res.json().then((j) => j?.error?.message, () => null);
+    throw Object.assign(new Error(res.status === 401 ? "OpenAI lehnt den API-Key ab. Bitte in den Chat-Einstellungen pr\xFCfen." : `OpenAI: ${meldung ?? `HTTP ${res.status}`}`), { status: 502 });
+  }
+  let id = "";
+  let rest = "";
+  const dekoder = new TextDecoder();
+  for await (const teil of res.body) {
+    const zeilen = (rest + dekoder.decode(teil, { stream: true })).split("\n");
+    rest = zeilen.pop() ?? "";
+    for (const z of zeilen) {
+      if (!z.startsWith("data:")) continue;
+      let ev;
+      try {
+        ev = JSON.parse(z.slice(5));
+      } catch {
+        continue;
+      }
+      if (ev.type === "response.created") id = ev.response?.id ?? "";
+      else if (ev.type === "response.output_text.delta") stueck(String(ev.delta ?? ""));
+      else if (ev.type === "error" || ev.type === "response.failed") throw Object.assign(new Error(`OpenAI: ${ev.message ?? ev.error?.message ?? ev.response?.error?.message ?? ev.response?.incomplete_details?.reason ?? JSON.stringify(ev).slice(0, 400)}`), { status: 502 });
+      else if (ev.type === "response.incomplete") throw Object.assign(new Error(`OpenAI hat die Antwort abgebrochen (${ev.response?.incomplete_details?.reason ?? "ohne Angabe"}).`), { status: 502 });
+    }
+  }
+  if (!id) throw Object.assign(new Error("OpenAI hat keine Antwort geliefert."), { status: 502 });
+  return { thread: API + id };
 }
 
 // server/basis.ts
@@ -1882,7 +2002,7 @@ async function planBasisSchreiben(moduleDir2, modulId, teilweise = false) {
 }
 
 // shared/version.ts
-var VERSION = "2.11.0";
+var VERSION = "2.12.0";
 
 // server/main.ts
 var hier = path6.dirname(fileURLToPath(import.meta.url));
@@ -2045,6 +2165,7 @@ data: ${daten}
       const p = u.pathname;
       if (p === "/api/zustand" && req.method === "GET") return senden(res, 200, { ...zustand, version: VERSION, claude: claudeInfo(), laeufe: alleLaeufe(), stand });
       if (p === "/api/version" && req.method === "GET") return senden(res, 200, { version: VERSION, pid: process.pid, root, dienst: process.env.LERNDASHBOARD_DIENST === "1" });
+      if (p === "/api/chat/key" && req.method === "GET") return senden(res, 200, { hinterlegt: !!await apiKeyLesen(root), modelle: API_MODELLE });
       if (p === "/api/events") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
         res.write(`event: zustand
@@ -2060,9 +2181,9 @@ data: ${stand}
         return senden(res, 200, await dateibaum(o));
       }
       if (p.startsWith("/datei/") && (req.method === "GET" || req.method === "HEAD")) {
-        const teile = p.slice("/datei/".length).split("/").map(decodeURIComponent);
-        const o = modulOrdner(teile.shift());
-        return await dateiSenden(req, res, sichererPfad(o, teile.join("/")), "no-cache", true);
+        const teile2 = p.slice("/datei/".length).split("/").map(decodeURIComponent);
+        const o = modulOrdner(teile2.shift());
+        return await dateiSenden(req, res, sichererPfad(o, teile2.join("/")), "no-cache", true);
       }
       if (p === "/api/kalender.ics" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Cache-Control": "no-cache" });
@@ -2157,16 +2278,36 @@ data: ${stand}
           const dateien = (Array.isArray(body.dateien) ? body.dateien : []).slice(0, 8).map((d) => {
             const abs = sichererPfad(o, d?.pfad);
             if (!fs5.existsSync(abs)) throw httpFehler(404, `Datei nicht gefunden: ${d.pfad}`);
-            return { pfad: path6.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : void 0 };
+            return { pfad: path6.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : void 0, seite: Number.isInteger(d.seite) && d.seite > 0 ? d.seite : void 0 };
           });
           const frage = String(body.frage ?? "").trim();
           if (!frage || frage.length > 2e4) throw httpFehler(400, "Frage fehlt oder ist zu lang");
           const thread = body.thread == null ? void 0 : String(body.thread);
-          if (thread !== void 0 && !/^(claude:)?[0-9a-f-]{36}$/i.test(thread)) throw httpFehler(400, "ung\xFCltige Unterhaltung");
+          const perApi = body.weg === "api";
+          if (thread !== void 0 && !(perApi ? /^api:resp_[\w-]{1,200}$/ : /^(claude:)?[0-9a-f-]{36}$/i).test(thread)) throw httpFehler(400, "ung\xFCltige Unterhaltung");
           if (!thread && !dateien.length) throw httpFehler(400, "Dateien fehlen");
+          const verlauf = (Array.isArray(body.verlauf) ? body.verlauf : []).slice(-40).map((n) => ({ von: String(n?.von), text: String(n?.text ?? "").slice(0, 2e4) }));
           const ab = new AbortController();
           res.on("close", () => ab.abort());
-          return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, modell: zustand.einstellungen.claude.modell || void 0, signal: ab.signal }));
+          if (!perApi) return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, verlauf, modell: zustand.einstellungen.claude.modell || void 0, signal: ab.signal }));
+          const key = await apiKeyLesen(root);
+          if (!key) throw httpFehler(400, "Kein OpenAI-API-Key hinterlegt. Bitte in den Chat-Einstellungen (Zahnrad neben \u201ESenden\u201C) eintragen.");
+          const modell = API_MODELLE.includes(body.modell) ? body.modell : API_MODELLE[0];
+          res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache" });
+          const zeile = (z) => res.write(JSON.stringify(z) + "\n");
+          try {
+            zeile(await apiRunde({ ordner: o, dateien, frage, thread, verlauf, modell, key, schnell: body.schnell === true, signal: ab.signal }, (delta) => zeile({ delta })));
+          } catch (e) {
+            if (!ab.signal.aborted) {
+              console.error(`${(/* @__PURE__ */ new Date()).toISOString()} Chat \xFCber API (${modell}${body.schnell === true ? ", Fast Mode" : ""}, ${dateien.map((d) => d.pfad).join(" + ") || "Folgefrage"}):`, e.message ?? e);
+              zeile({ fehler: e.message ?? String(e) });
+            }
+          }
+          return res.end();
+        }
+        if (p === "/api/chat/key") {
+          await apiKeySpeichern(root, String(body.key ?? "").trim());
+          return senden(res, 200, { hinterlegt: !!await apiKeyLesen(root) });
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
@@ -2280,16 +2421,16 @@ function senden(res, status, daten) {
   res.end(JSON.stringify(daten));
 }
 async function jsonBody(req) {
-  const teile = [];
+  const teile2 = [];
   let laenge = 0;
   for await (const c of req) {
     laenge += c.length;
     if (laenge > 4e6) throw httpFehler(413, "Anfrage zu gro\xDF");
-    teile.push(c);
+    teile2.push(c);
   }
   if (!laenge) return {};
   try {
-    return JSON.parse(Buffer.concat(teile).toString("utf8"));
+    return JSON.parse(Buffer.concat(teile2).toString("utf8"));
   } catch {
     throw httpFehler(400, "ung\xFCltiges JSON");
   }

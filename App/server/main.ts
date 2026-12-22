@@ -10,7 +10,7 @@ import { dateibaum, scanAlles, scanModul, leseEinstellungen } from "./scan";
 import { ankiReparieren, dateiHochladen, einstellungenSpeichern, fortschrittAendern, linksSpeichern, modulAnlegen, planungSpeichern } from "./schreiben";
 import { ankiNormalisieren, ankiStapel } from "../shared/anki";
 import os from "node:os";
-import { chatRunde } from "./chat";
+import { API_MODELLE, apiKeyLesen, apiKeySpeichern, apiRunde, chatRunde } from "./chat";
 import { alleAbbrechen, alleLaeufe, claudeInfo, claudeSuchen, laeufeLaden, laufAbbrechen, laufFortsetzen, laufStarten, laufVerwerfen, setMelder, setNachErfolg, ANWEISUNG_MAX } from "./claude";
 import { aenderungenErmitteln, aenderungenSchreiben, planBasisSchreiben, startBasisSichern } from "./basis";
 import { aktiverPlan } from "../shared/aenderungen";
@@ -192,6 +192,8 @@ async function starten() {
       if (p === "/api/zustand" && req.method === "GET") return senden(res, 200, { ...zustand, version: VERSION, claude: claudeInfo(), laeufe: alleLaeufe(), stand });
       if (p === "/api/version" && req.method === "GET") return senden(res, 200, { version: VERSION, pid: process.pid, root, dienst: process.env.LERNDASHBOARD_DIENST === "1" });
 
+      if (p === "/api/chat/key" && req.method === "GET") return senden(res, 200, { hinterlegt: !!(await apiKeyLesen(root)), modelle: API_MODELLE });
+
       if (p === "/api/events") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
         res.write(`event: zustand\ndata: ${stand}\n\n`);
@@ -310,16 +312,37 @@ async function starten() {
           const dateien = (Array.isArray(body.dateien) ? body.dateien : []).slice(0, 8).map((d: any) => {
             const abs = sichererPfad(o, d?.pfad);
             if (!fs.existsSync(abs)) throw httpFehler(404, `Datei nicht gefunden: ${d.pfad}`);
-            return { pfad: path.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : undefined };
+            return { pfad: path.relative(o, abs), label: typeof d.label === "string" ? d.label.replace(/\s+/g, " ").slice(0, 60) : undefined, seite: Number.isInteger(d.seite) && d.seite > 0 ? (d.seite as number) : undefined };
           });
           const frage = String(body.frage ?? "").trim();
           if (!frage || frage.length > 20000) throw httpFehler(400, "Frage fehlt oder ist zu lang");
           const thread = body.thread == null ? undefined : String(body.thread);
-          if (thread !== undefined && !/^(claude:)?[0-9a-f-]{36}$/i.test(thread)) throw httpFehler(400, "ungültige Unterhaltung");
+          const perApi = body.weg === "api";
+          if (thread !== undefined && !(perApi ? /^api:resp_[\w-]{1,200}$/ : /^(claude:)?[0-9a-f-]{36}$/i).test(thread)) throw httpFehler(400, "ungültige Unterhaltung");
           if (!thread && !dateien.length) throw httpFehler(400, "Dateien fehlen");
+          const verlauf = (Array.isArray(body.verlauf) ? body.verlauf : []).slice(-40).map((n: any) => ({ von: String(n?.von), text: String(n?.text ?? "").slice(0, 20000) }));
           const ab = new AbortController();
-          res.on("close", () => ab.abort()); // Tab geschlossen → Codex beenden
-          return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, modell: zustand.einstellungen.claude.modell || undefined, signal: ab.signal }));
+          res.on("close", () => ab.abort()); // Tab geschlossen → Codex bzw. API-Anfrage beenden
+          if (!perApi) return senden(res, 200, await chatRunde({ ordner: o, dateien, frage, thread, verlauf, modell: zustand.einstellungen.claude.modell || undefined, signal: ab.signal }));
+          const key = await apiKeyLesen(root);
+          if (!key) throw httpFehler(400, "Kein OpenAI-API-Key hinterlegt. Bitte in den Chat-Einstellungen (Zahnrad neben „Senden“) eintragen.");
+          const modell = API_MODELLE.includes(body.modell) ? body.modell : API_MODELLE[0];
+          // Antwort als JSON-Zeilen: {delta} je Textstück, am Ende {thread} oder {fehler}
+          res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache" });
+          const zeile = (z: object) => res.write(JSON.stringify(z) + "\n");
+          try {
+            zeile(await apiRunde({ ordner: o, dateien, frage, thread, verlauf, modell, key, schnell: body.schnell === true, signal: ab.signal }, (delta) => zeile({ delta })));
+          } catch (e: any) {
+            if (!ab.signal.aborted) {
+              console.error(`${new Date().toISOString()} Chat über API (${modell}${body.schnell === true ? ", Fast Mode" : ""}, ${dateien.map((d: { pfad: string }) => d.pfad).join(" + ") || "Folgefrage"}):`, e.message ?? e); // zur Fehlersuche; nie der Key
+              zeile({ fehler: e.message ?? String(e) });
+            }
+          }
+          return res.end();
+        }
+        if (p === "/api/chat/key") {
+          await apiKeySpeichern(root, String(body.key ?? "").trim());
+          return senden(res, 200, { hinterlegt: !!(await apiKeyLesen(root)) });
         }
         if (p === "/api/claude/start") {
           const o = modulOrdner(body.modul);
